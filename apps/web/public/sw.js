@@ -1,5 +1,6 @@
 // VR Cricket League service worker: fast app shell, an offline page, and match alerts on the phone.
-const VERSION = 'v1';
+// Bumped to drop caches that saved HTML in place of missing code files.
+const VERSION = 'v2';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 const MAX_ASSETS = 150;
@@ -63,7 +64,9 @@ self.addEventListener('fetch', (event) => {
         (hit) =>
           hit ||
           fetch(req).then((res) => {
-            if (res.ok) {
+            // A missing file comes back as the HTML page; never save that as code.
+            const isHtml = (res.headers.get('content-type') || '').includes('text/html');
+            if (res.ok && !isHtml) {
               const copy = res.clone();
               caches.open(ASSETS).then((c) => c.put(req, copy).then(() => trim(ASSETS)));
             }
