@@ -4,6 +4,7 @@ import { useBlockSaveShortcut } from '@/hooks/useBlockSaveShortcut';
 import { MarketingLayout } from '@/layouts/MarketingLayout';
 import { RouteFallback } from '@/components/ui/route-fallback';
 import { lazyNamed } from '@/lib/lazy-page';
+import { AppErrorBoundary } from '@/components/ui/error-boundary';
 
 const AppLayout = lazyNamed(() => import('@/layouts/AppLayout'), 'AppLayout');
 const AdminLayout = lazyNamed(() => import('@/layouts/AdminLayout'), 'AdminLayout');
@@ -70,7 +71,9 @@ function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <Suspense fallback={<RouteFallback variant="app" />}>
       <AppLayout>
-        <Suspense fallback={<RouteFallback variant="app-content" />}>{children}</Suspense>
+        <AppErrorBoundary compact>
+          <Suspense fallback={<RouteFallback variant="app-content" />}>{children}</Suspense>
+        </AppErrorBoundary>
       </AppLayout>
     </Suspense>
   );
@@ -81,7 +84,9 @@ function AdminShell({ children }: { children: React.ReactNode }) {
     <Suspense fallback={<RouteFallback variant="admin" />}>
       <AdminGuard>
         <AdminLayout>
-          <Suspense fallback={<RouteFallback variant="admin-content" />}>{children}</Suspense>
+          <AppErrorBoundary compact>
+            <Suspense fallback={<RouteFallback variant="admin-content" />}>{children}</Suspense>
+          </AppErrorBoundary>
         </AdminLayout>
       </AdminGuard>
     </Suspense>

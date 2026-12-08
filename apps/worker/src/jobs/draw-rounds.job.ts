@@ -527,7 +527,8 @@ async function flushOutbox(
         closesAt: d.closesAt,
         playingAt: me.place,
       });
-      await emitToUser(redis, playerId, 'match:found', { matchId: m.matchId, autoConfirmed: true });
+      // Not match:found: that event carries opponent details the web pop-up needs; this only refreshes views.
+      await emitToUser(redis, playerId, 'match:updated', { matchId: m.matchId, status: 'confirmed', tournamentId: d.tournamentId });
       await send(
         playerId,
         'round_started',

@@ -77,6 +77,12 @@ export function PlayerStatsView({ username, showTier = false }: { username: stri
                   </p>
                   <p className="text-xs text-[var(--color-muted-foreground)]">
                     {m.tournamentId ? <Link to={`/tournaments/${m.tournamentId}`} className="hover:underline">{m.tournamentName}</Link> : 'Friendly'} · {formatDate(m.playedAt)}
+                    {m.tournamentId && (
+                      <>
+                        {' · '}
+                        <Link to={`/matches/${m.matchId}/live`} title="See the ball-by-ball scorecard" className="font-semibold text-[var(--color-primary)] hover:underline">Scorecard</Link>
+                      </>
+                    )}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
@@ -86,7 +92,13 @@ export function PlayerStatsView({ username, showTier = false }: { username: stri
                     </span>
                   )}
                   <span className="tabular-nums font-semibold">
-                    {m.myScore ?? '–'}<span className="text-[var(--color-muted-foreground)] font-normal"> – {m.opponentScore ?? '–'}</span>
+                    {m.myScore == null || m.opponentScore == null ? (
+                      <span className="text-[var(--color-muted-foreground)] font-normal">{m.opponentScore == null ? 'won by walkover' : 'lost by walkover'}</span>
+                    ) : (
+                      <>
+                        {m.myScore}<span className="text-[var(--color-muted-foreground)] font-normal"> – {m.opponentScore}</span>
+                      </>
+                    )}
                   </span>
                   <span
                     className={cn(

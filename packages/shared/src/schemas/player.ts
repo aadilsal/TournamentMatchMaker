@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const updatePlayerSchema = z.object({
   username: z.string().min(3).max(50).regex(/^[a-zA-Z0-9_]+$/).optional(),
   country: z.string().max(100).optional().nullable(),
+  province: z.string().max(100).optional().nullable(),
   city: z.string().max(100).optional().nullable(),
   hasVrHeadset: z.boolean().optional(),
   vrDeviceType: z.string().max(100).optional().nullable(),

@@ -148,7 +148,7 @@ export function AdminMatchDetailPage() {
           </p>
           {match.result && (
             <p className="text-sm">
-              Score: {match.result.player1Score ?? '—'} – {match.result.player2Score ?? '—'}
+              Score: {match.result.player1Score ?? 'walkover'} – {match.result.player2Score ?? 'walkover'}
               {match.result.winnerId && (
                 <span className="text-[var(--color-muted-foreground)]">
                   {' '}

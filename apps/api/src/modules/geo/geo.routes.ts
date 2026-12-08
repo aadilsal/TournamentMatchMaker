@@ -7,6 +7,11 @@ import { GeoService } from './geo.service.js';
 
 const citiesQuerySchema = z.object({
   country: z.string().min(1).max(100),
+  province: z.string().min(1).max(100).optional(),
+});
+
+const provincesQuerySchema = z.object({
+  country: z.string().min(1).max(100),
 });
 
 const reverseQuerySchema = z.object({
@@ -61,10 +66,20 @@ export function createGeoRouter(): Router {
     }
   });
 
+  router.get('/provinces', validate(provincesQuerySchema, 'query'), async (req, res, next) => {
+    try {
+      const { country } = req.query as z.infer<typeof provincesQuerySchema>;
+      const provinces = await service.listProvinces(country);
+      sendSuccess(res, provinces, { total: provinces.length });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/cities', validate(citiesQuerySchema, 'query'), async (req, res, next) => {
     try {
-      const { country } = req.query as z.infer<typeof citiesQuerySchema>;
-      const cities = await service.listCitiesByCountry(country);
+      const { country, province } = req.query as z.infer<typeof citiesQuerySchema>;
+      const cities = province ? await service.listCitiesByProvince(country, province) : await service.listCitiesByCountry(country);
       sendSuccess(res, cities, { total: cities.length });
     } catch (err) {
       next(err);

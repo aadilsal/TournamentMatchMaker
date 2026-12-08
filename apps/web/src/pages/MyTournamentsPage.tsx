@@ -45,7 +45,6 @@ export function MyTournamentsPage() {
   if (!loggedIn) return <Navigate to="/login?returnTo=%2Fmy-tournaments" replace />;
   if (isLoading) return <ListSkeleton count={3} />;
   if (error || !card) return <QueryError error={error} resource="your tournaments" onRetry={() => refetch()} />;
-  if (card.tournaments.length === 0 && journey.data?.step === 'choose_tournament') return <Navigate to="/join" replace />;
 
   return (
     <div className="space-y-6">
@@ -77,7 +76,12 @@ export function MyTournamentsPage() {
             <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] p-6 text-center">
               <p className="font-semibold">You&rsquo;re not in a tournament right now.</p>
               {journey.data?.step === 'choose_tournament' || (dashboard.data?.openTournaments.length ?? 0) > 0 ? (
-                <Link to="/join" className={buttonVariants({ className: 'mt-4' })}>Choose a tournament</Link>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <Link to="/join" title="Pick a tournament that is open to join" className={buttonVariants()}>Choose a tournament</Link>
+                  <Link to="/tournaments" title="See every live, upcoming and finished tournament" className={buttonVariants({ variant: 'outline' })}>
+                    Browse all tournaments
+                  </Link>
+                </div>
               ) : (
                 <>
                   <p className="mt-2 text-sm text-[var(--color-muted-foreground)]">
@@ -186,7 +190,20 @@ function TournamentCard({ t, buyback }: { t: PlayerCardTournament; buyback: Buyb
               </Link>
             )}
             {m.state === 'waiting_for_opponent' && <Badge variant="info">You scored {score(m.myScore)} — {m.opponent} needs {m.myScore + 1}</Badge>}
-            {m.state === 'decided' && <Badge variant="neutral">You {score(m.myScore)} – {score(m.opponentScore)} {m.opponent}</Badge>}
+            {m.state === 'decided' && (
+              <Badge variant="neutral">
+                {m.opponentScore < 0
+                  ? `You won: ${m.opponent} didn't bat (walkover)`
+                  : m.myScore < 0
+                    ? `Walkover: you didn't bat`
+                    : `You ${score(m.myScore)} – ${score(m.opponentScore)} ${m.opponent}`}
+              </Badge>
+            )}
+            {m.state === 'decided' && (
+              <Link to={`/matches/${m.id}/live`} title="See every ball of both innings" className="text-xs font-semibold text-[var(--color-primary)] hover:underline">
+                Scorecard
+              </Link>
+            )}
           </div>
           {/* The opponent has batted: the chase is the one thing to show. */}
           {m.state === 'your_turn' && m.opponentScore >= 0 && (

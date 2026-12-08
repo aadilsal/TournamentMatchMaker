@@ -59,6 +59,7 @@ const MIGRATION_MARKERS = {
   '1738000000024_rating-start-300': { dataOnly: true },
   '1738000000025_innings-balls': { table: 'innings_balls' },
   '1738000000026_achievements': { table: 'user_achievements' },
+  '1738000000027_user-province': { column: { table: 'users', name: 'province' } },
 };
 
 async function tableExists(client, table) {

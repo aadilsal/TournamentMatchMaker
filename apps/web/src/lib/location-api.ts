@@ -8,14 +8,23 @@ export interface CountryOption {
 export interface IpLocation {
   country: string;
   city: string;
+  /** Province or state, when the lookup knows it. */
+  region?: string;
 }
 
 export async function fetchCountries(): Promise<CountryOption[]> {
   return apiGet<CountryOption[]>('/geo/countries');
 }
 
-export async function fetchCitiesByCountry(country: string): Promise<string[]> {
-  return apiGet<string[]>(`/geo/cities?country=${encodeURIComponent(country)}`);
+/** Provinces or states of a country; empty when the source lists none. */
+export async function fetchProvinces(country: string): Promise<string[]> {
+  return apiGet<string[]>(`/geo/provinces?country=${encodeURIComponent(country)}`);
+}
+
+export async function fetchCitiesByCountry(country: string, province?: string): Promise<string[]> {
+  const params = new URLSearchParams({ country });
+  if (province) params.set('province', province);
+  return apiGet<string[]>(`/geo/cities?${params.toString()}`);
 }
 
 export async function fetchLocationFromIp(): Promise<IpLocation> {

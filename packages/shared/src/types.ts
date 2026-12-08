@@ -56,6 +56,8 @@ export interface User {
   email: string;
   username: string;
   country: string | null;
+  /** Province or state; null for older accounts. */
+  province?: string | null;
   city: string | null;
   hasVrHeadset: boolean;
   vrDeviceType: string | null;
@@ -93,6 +95,7 @@ export interface PublicPlayerProfile {
   id: string;
   username: string;
   country: string | null;
+  province?: string | null;
   city: string | null;
   hasVrHeadset: boolean;
   vrDeviceType: string | null;

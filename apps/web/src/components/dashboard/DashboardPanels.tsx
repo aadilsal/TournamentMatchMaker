@@ -171,8 +171,16 @@ export function RecentForm({ d }: { d: PlayerDashboard }) {
           <ul className="space-y-1.5 text-sm">
             {d.recentForm.slice(0, 3).map((f) => (
               <li key={f.matchId} className="flex justify-between gap-2">
-                <span className="truncate">vs {f.opponent}</span>
-                <span className="tabular-nums text-[var(--color-muted-foreground)]">{f.myScore ?? '–'} – {f.opponentScore ?? '–'}</span>
+                {f.tournamentId ? (
+                  <Link to={`/matches/${f.matchId}/live`} title="See the ball-by-ball scorecard" className="truncate hover:underline">vs {f.opponent}</Link>
+                ) : (
+                  <span className="truncate">vs {f.opponent}</span>
+                )}
+                <span className="tabular-nums text-[var(--color-muted-foreground)]">
+                  {f.myScore == null || f.opponentScore == null
+                    ? f.opponentScore == null ? 'won by walkover' : 'lost by walkover'
+                    : `${f.myScore} – ${f.opponentScore}`}
+                </span>
               </li>
             ))}
           </ul>

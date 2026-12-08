@@ -272,6 +272,7 @@ const initialForm = {
   confirmPassword: '',
   username: '',
   country: '',
+  province: '',
   city: '',
   hasVrHeadset: false,
   vrDeviceType: 'Meta Quest 3',
@@ -492,6 +493,7 @@ function RegisterForm() {
     }
     if (payload.latitude === undefined) delete payload.latitude;
     if (payload.longitude === undefined) delete payload.longitude;
+    if (!payload.province) delete payload.province;
     register.mutate(payload);
   };
 
@@ -680,8 +682,10 @@ function RegisterForm() {
                   setForm((f) => ({ ...f, country, city }));
                 }}
                 onCountryChange={(country) => {
-                  setForm((f) => ({ ...f, country, city: '' }));
+                  setForm((f) => ({ ...f, country, province: '', city: '' }));
                 }}
+                province={form.province}
+                onProvinceChange={(province) => setForm((f) => ({ ...f, province, city: '' }))}
                 onCityChange={(city) => update('city', city)}
               />
             </fieldset>

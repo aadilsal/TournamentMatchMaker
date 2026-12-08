@@ -714,7 +714,7 @@ export function AdminTournamentDetailPage() {
               status: <StatusBadge status={m.status} />,
               score:
                 m.status === 'completed' ? (
-                  <span className="tabular-nums">{r.player1Score ?? '–'} – {r.player2Score ?? '–'}</span>
+                  <span className="tabular-nums">{r.player1Score ?? 'walkover'} – {r.player2Score ?? 'walkover'}</span>
                 ) : liveText ? (
                   <Link to={`/matches/${m.id}/live`} title="Watch ball by ball" className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-400 hover:underline">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" aria-hidden />

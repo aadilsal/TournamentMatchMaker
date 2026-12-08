@@ -38,8 +38,8 @@ export class AuthService {
 
     try {
       const result = await this.pool.query(
-        `INSERT INTO users (email, password_hash, username, country, city, has_vr_headset, vr_device_type, latitude, longitude, rating_points, skill_tier)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        `INSERT INTO users (email, password_hash, username, country, city, has_vr_headset, vr_device_type, latitude, longitude, rating_points, skill_tier, province)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING *`,
         [
           // Stored folded: `checkAvailability` and the unique indexes compare
@@ -56,6 +56,7 @@ export class AuthService {
           input.longitude ?? null,
           DEFAULT_RATING_POINTS,
           pointsToTier(DEFAULT_RATING_POINTS),
+          input.province ?? null,
         ]
       );
 

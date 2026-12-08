@@ -73,7 +73,7 @@ export function PublicProfilePage() {
             {profile.city && (
               <span className="flex items-center gap-1">
                 <MapPin className="h-3.5 w-3.5" />
-                {[profile.city, profile.country].filter(Boolean).join(', ')}
+                {[profile.city, profile.province, profile.country].filter(Boolean).join(', ')}
               </span>
             )}
             <span className="flex items-center gap-1">

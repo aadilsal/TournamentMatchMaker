@@ -95,7 +95,7 @@ export function ChooseWherePage() {
       : venues.data?.find((v) => v.id === choice.venueId)?.name ?? 'this venue';
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6 pb-24">
+    <div className="max-w-3xl mx-auto space-y-6 pb-48 md:pb-24">
       <BackButton to="/join" label="Back to tournaments" />
       <JourneySteps current={1} />
       <header>
@@ -140,12 +140,13 @@ export function ChooseWherePage() {
         </div>
       )}
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--color-border)] bg-[var(--color-card)]/95 backdrop-blur px-4 py-3">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-          <Link to="/join" className="text-sm text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]">
+      {/* Sits above the phone tab bar; on wider screens it is the page's bottom edge. */}
+      <div className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-30 border-t border-[var(--color-border)] bg-[var(--color-card)]/95 backdrop-blur px-4 py-3 md:bottom-0">
+        <div className="max-w-3xl mx-auto flex flex-col-reverse items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+          <Link to="/join" className="text-center text-sm text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)] sm:text-left">
             ← Another tournament
           </Link>
-          <Button disabled={!choice || join.isPending} tooltip="Save where you play and join the tournament" onClick={() => choice && join.mutate(choice)}>
+          <Button className="w-full sm:w-auto" disabled={!choice || join.isPending} tooltip="Save where you play and join the tournament" onClick={() => choice && join.mutate(choice)}>
             {join.isPending ? 'Saving…' : current ? `Play at ${chosenName ?? '…'}` : chosenName ? `Join — play at ${chosenName}` : 'Choose where you play'}
           </Button>
         </div>

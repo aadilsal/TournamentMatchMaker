@@ -52,7 +52,8 @@ export function SocketSyncProvider({ children }: SocketSyncProviderProps) {
     };
 
     const onMatchFound = (data: MatchFoundEvent) => {
-      setMatchModal(data);
+      // The pop-up needs the opponent; a bare event only refreshes the lists below.
+      if (data?.opponent?.username) setMatchModal(data);
       queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.matches });
       queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.matchmakingStatus });
       queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.notifications });

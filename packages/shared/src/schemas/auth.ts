@@ -17,6 +17,7 @@ export const registerSchema = z.object({
     .max(50, 'Username must be 50 characters or fewer')
     .regex(/^[a-zA-Z0-9_]+$/, 'Use only letters, numbers, and underscores'),
   country: z.string().max(100).optional(),
+  province: z.string().max(100).optional(),
   city: z.string().max(100).optional(),
   hasVrHeadset: z.boolean().optional().default(false),
   vrDeviceType: z.string().max(100).optional(),

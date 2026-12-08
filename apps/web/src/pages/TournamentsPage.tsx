@@ -16,6 +16,7 @@ import {
   queueNeedsPolling,
 } from '@/lib/query-keys';
 import { useSocketEvent } from '@/hooks/useSocket';
+import { useMyTournaments } from '@/lib/journey';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { QueryError } from '@/components/ui/query-error';
 import { formatDate } from '@/lib/format';
@@ -93,12 +94,17 @@ export function TournamentsPage() {
     void queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.matchmakingStatus });
   });
 
-  const handleJoin = (tournamentId: string) => {
+  // Tournaments the player is already registered in (upcoming or running).
+  const mine = useMyTournaments();
+  const joinedIds = new Set((mine.data?.tournaments ?? []).map((x) => x.id));
+
+  const handleJoin = (t: Tournament) => {
+    const target = t.playFormat === 'draw' ? `/join/${t.id}` : `/play?tournament=${t.id}`;
     if (!isLoggedIn) {
-      navigate(`/register?returnTo=${encodeURIComponent(`/play?tournament=${tournamentId}`)}`);
+      navigate(`/register?returnTo=${encodeURIComponent(target)}`);
       return;
     }
-    navigate(`/play?tournament=${tournamentId}`);
+    navigate(target);
   };
 
   return (
@@ -209,7 +215,10 @@ export function TournamentsPage() {
                         {t.game} · Tier {t.skillTier}
                       </p>
                     </div>
-                    <Badge variant={variant}>{label}</Badge>
+                    <div className="flex flex-col items-end gap-1.5">
+                      <Badge variant={variant}>{label}</Badge>
+                      {joinedIds.has(t.id) && <Badge variant="success">✓ Registered</Badge>}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-[var(--color-muted-foreground)]">
@@ -238,7 +247,18 @@ export function TournamentsPage() {
                         // word after joining is indistinguishable from the join
                         // having failed, and the next click walks back through a
                         // flow they have already completed.
-                        const alreadyIn = !!liveTournament && liveTournament.id === t.id;
+                        const alreadyIn = joinedIds.has(t.id) || (!!liveTournament && liveTournament.id === t.id);
+                        if (alreadyIn) {
+                          return (
+                            <Link
+                              to="/my-tournaments"
+                              title="You're already registered; see it on your dashboard"
+                              className={buttonVariants({ variant: 'secondary', className: 'flex-1' })}
+                            >
+                              You're registered · View
+                            </Link>
+                          );
+                        }
                         return (
                           <Button
                             className="flex-1"
@@ -249,7 +269,7 @@ export function TournamentsPage() {
                                 ? `You're already playing in ${liveTournament!.name}`
                                 : undefined
                             }
-                            onClick={() => handleJoin(t.id)}
+                            onClick={() => handleJoin(t)}
                           >
                             {!isLoggedIn
                               ? 'Register to join'

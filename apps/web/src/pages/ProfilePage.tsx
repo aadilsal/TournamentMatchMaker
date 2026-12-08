@@ -49,6 +49,7 @@ export function ProfilePage() {
   const [form, setForm] = useState({
     username: '',
     country: '',
+    province: '',
     city: '',
     hasVrHeadset: false,
     vrDeviceType: '',
@@ -71,6 +72,7 @@ export function ProfilePage() {
       setForm({
         username: profile.username,
         country: profile.country || '',
+        province: profile.province || '',
         city: profile.city || '',
         hasVrHeadset: profile.hasVrHeadset,
         vrDeviceType: profile.vrDeviceType || '',
@@ -82,6 +84,7 @@ export function ProfilePage() {
     mutationFn: () =>
       apiPatch<User>('/players/me', {
         ...form,
+        province: form.province || null,
         vrDeviceType: form.vrDeviceType || null,
       }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.me }),
@@ -131,7 +134,7 @@ export function ProfilePage() {
           <TitleByName name={achievements.data?.displayTitle} size="md" />
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-[var(--color-muted-foreground)]">
             {profile.city && (
-              <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{[profile.city, profile.country].filter(Boolean).join(', ')}</span>
+              <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{[profile.city, profile.province, profile.country].filter(Boolean).join(', ')}</span>
             )}
             <span className="flex items-center gap-1"><BarChart3 className="h-3.5 w-3.5" />Tier {profile.skillTier}</span>
             {profile.hasVrHeadset && (
@@ -216,7 +219,9 @@ export function ProfilePage() {
                 city={form.city}
                 autoDetectFromIp={!isLoading && !profile.country && !profile.city}
                 onLocationDetected={(country, city) => setForm((f) => ({ ...f, country, city }))}
-                onCountryChange={(country) => setForm((f) => ({ ...f, country, city: '' }))}
+                onCountryChange={(country) => setForm((f) => ({ ...f, country, province: '', city: '' }))}
+                province={form.province}
+                onProvinceChange={(province) => setForm((f) => ({ ...f, province, city: '' }))}
                 onCityChange={(city) => setForm((f) => ({ ...f, city }))}
               />
             </section>

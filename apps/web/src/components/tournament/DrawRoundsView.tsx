@@ -62,7 +62,7 @@ export function DrawRoundsView({ tournamentId }: { tournamentId: string }) {
                   const r = (m.result ?? {}) as { player1Score?: number | null; player2Score?: number | null; winnerId?: string | null };
                   const name1 = m.player1?.username ?? 'Player';
                   const name2 = m.player2?.username ?? 'Player';
-                  const s = (n?: number | null) => (n == null ? '–' : String(n));
+                  const s = (n?: number | null) => (n == null ? 'walkover' : String(n));
                   return (
                     <li key={m.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
                       <span className="min-w-0 truncate">
@@ -71,9 +71,10 @@ export function DrawRoundsView({ tournamentId }: { tournamentId: string }) {
                         <span className={r.winnerId === m.player2Id ? 'font-semibold' : ''}>{name2}</span>
                       </span>
                       {m.status === 'completed' ? (
-                        <span className="shrink-0 tabular-nums">
+                        <Link to={`/matches/${m.id}/live`} title="See the ball-by-ball scorecard" className="shrink-0 tabular-nums underline-offset-2 hover:underline">
                           {s(r.player1Score ?? live.byMatch.get(m.id)?.player1.score)} – {s(r.player2Score ?? live.byMatch.get(m.id)?.player2.score)}
-                        </span>
+                          <span className="ml-2 text-xs text-[var(--color-primary)]">Scorecard</span>
+                        </Link>
                       ) : m.status === 'expired' ? (
                         <Badge variant="neutral">Not played</Badge>
                       ) : (

@@ -40,6 +40,7 @@ export class PlayersService {
     const mapping: Record<string, unknown> = {
       username: input.username,
       country: input.country,
+      province: input.province,
       city: input.city,
       has_vr_headset: input.hasVrHeadset,
       vr_device_type: input.vrDeviceType,
@@ -149,6 +150,7 @@ export class PlayersService {
       id: user.id,
       username: user.username,
       country: user.country,
+      province: user.province ?? null,
       city: user.city,
       hasVrHeadset: user.hasVrHeadset,
       vrDeviceType: user.vrDeviceType,

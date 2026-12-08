@@ -28,6 +28,7 @@ interface UserRow {
   email: string;
   username: string;
   country: string | null;
+  province?: string | null;
   city: string | null;
   has_vr_headset: boolean;
   vr_device_type: string | null;
@@ -82,6 +83,7 @@ export function mapUser(row: UserRow): User {
     email: row.email,
     username: row.username,
     country: row.country,
+    province: row.province ?? null,
     city: row.city,
     hasVrHeadset: row.has_vr_headset,
     vrDeviceType: row.vr_device_type,

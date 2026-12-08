@@ -123,7 +123,7 @@ export function LiveMatchPage() {
       >
         <div className="space-y-4">
           {data.innings.map((s) => (
-            <InningsRow key={s.userId} s={s} ballsPerInnings={data.ballsPerInnings} won={data.winnerId === s.userId} pop={s.state === 'batting' ? pop : null} />
+            <InningsRow key={s.userId} s={s} ballsPerInnings={data.ballsPerInnings} won={data.winnerId === s.userId} pop={s.state === 'batting' ? pop : null} finished={data.status === 'finished'} />
           ))}
         </div>
         {data.needed && (
@@ -139,7 +139,9 @@ export function LiveMatchPage() {
         <LiveCelebration burst={burst} />
       </motion.section>
 
-      {batting && batting.balls.length > 0 && <ThisOver balls={batting.balls} />}
+      {data.status !== 'finished' && batting && batting.balls.length > 0 && <ThisOver balls={batting.balls} />}
+
+      {data.innings.some((s) => s.balls.length > 0) && <OverByOver innings={data.innings} ballsPerInnings={data.ballsPerInnings} />}
 
       <section className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-5">
         <h2 className="mb-3 text-sm font-semibold">Ball by ball</h2>
@@ -187,7 +189,7 @@ function StatusPill({ status }: { status: LiveMatchView['status'] }) {
   );
 }
 
-function InningsRow({ s, ballsPerInnings, won, pop }: { s: LiveInnings; ballsPerInnings: number; won: boolean; pop: RunsPopState | null }) {
+function InningsRow({ s, ballsPerInnings, won, pop, finished }: { s: LiveInnings; ballsPerInnings: number; won: boolean; pop: RunsPopState | null; finished: boolean }) {
   const pct = Math.min(100, Math.round((s.legalBalls / Math.max(1, ballsPerInnings)) * 100));
   return (
     <div className="space-y-2">
@@ -202,6 +204,8 @@ function InningsRow({ s, ballsPerInnings, won, pop }: { s: LiveInnings; ballsPer
               <span className="font-semibold text-red-400">● Batting now</span>
             ) : s.state === 'done' ? (
               'Innings complete'
+            ) : finished ? (
+              <span className="font-semibold text-amber-300">Did not bat · walkover</span>
             ) : (
               'Yet to bat'
             )}
@@ -213,7 +217,7 @@ function InningsRow({ s, ballsPerInnings, won, pop }: { s: LiveInnings; ballsPer
           <p className="text-4xl font-black tabular-nums sm:text-5xl">
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.span key={`${s.runs}-${s.wickets}`} initial={{ y: 18, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -18, opacity: 0 }} className="inline-block">
-                {s.state === 'waiting' ? '—' : `${s.runs}/${s.wickets}`}
+                {s.state === 'waiting' ? (finished ? 'DNB' : '—') : `${s.runs}/${s.wickets}`}
               </motion.span>
             </AnimatePresence>
           </p>
@@ -226,6 +230,47 @@ function InningsRow({ s, ballsPerInnings, won, pop }: { s: LiveInnings; ballsPer
         <div className="h-1.5 rounded-full bg-[var(--color-primary)] transition-[width] duration-500" style={{ width: `${pct}%` }} />
       </div>
     </div>
+  );
+}
+
+/** Every over of both innings: the balls as chips and the over's runs. */
+function OverByOver({ innings, ballsPerInnings }: { innings: LiveInnings[]; ballsPerInnings: number }) {
+  return (
+    <section className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-5 space-y-5" aria-label="Over by over">
+      <h2 className="text-sm font-semibold">Over by over</h2>
+      {innings.map((s, idx) => {
+        const overs = Array.from({ length: Math.ceil(s.balls.length ? s.balls[s.balls.length - 1].seq / 6 : 0) }, (_, o) =>
+          s.balls.filter((b) => b.seq > o * 6 && b.seq <= o * 6 + 6)
+        );
+        return (
+          <div key={s.userId} className="space-y-2">
+            <p className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="font-semibold">
+                {idx === 0 ? '1st innings' : '2nd innings'} · {s.username}
+              </span>
+              <span className="text-sm tabular-nums text-[var(--color-muted-foreground)]">
+                {s.state === 'waiting' ? 'did not bat' : `${s.runs}/${s.wickets} (${s.overs} of ${ballsPerInnings / 6} ov)`}
+              </span>
+            </p>
+            {overs.length === 0 ? (
+              <p className="text-sm text-[var(--color-muted-foreground)]">No ball-by-ball data for this innings.</p>
+            ) : (
+              <ol className="space-y-1.5">
+                {overs.map((balls, o) => (
+                  <li key={o} className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--color-muted)]/30 px-3 py-2">
+                    <span className="w-14 shrink-0 text-xs font-semibold text-[var(--color-muted-foreground)]">Over {o + 1}</span>
+                    <span className="flex flex-1 flex-wrap gap-1.5">
+                      {balls.map((b) => <BallChip key={b.seq} b={b} />)}
+                    </span>
+                    <span className="shrink-0 text-sm font-semibold tabular-nums">{balls.reduce((t, b) => t + b.runs, 0)} runs</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 

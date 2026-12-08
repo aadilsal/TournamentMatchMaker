@@ -133,7 +133,7 @@ function LiveRound({ live, loading }: { live?: TournamentLive; loading: boolean 
                 {s.batting && <span className="ml-2 text-xs font-semibold text-[var(--color-primary)]">● batting</span>}
               </span>
               <span className="tabular-nums font-semibold">
-                {s.score ?? (s.live ? `${s.live.runs}/${s.live.wickets} (${s.live.overs})` : '—')}
+                {s.score ?? (s.live ? `${s.live.runs}/${s.live.wickets} (${s.live.overs})` : m.state === 'decided' ? 'walkover' : '—')}
               </span>
             </div>
           );

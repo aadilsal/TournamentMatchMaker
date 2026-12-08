@@ -6,6 +6,8 @@ import { isPrivateOrLoopback } from '../../lib/client-ip.js';
 export interface GeoLocation {
   country: string;
   city: string;
+  /** Province or state, when the lookup knows it. */
+  region?: string;
 }
 
 export interface CountryOption {
@@ -24,6 +26,7 @@ const NOMINATIM_UA = 'VRTournament/1.0 (tournament-matchmaking)';
 
 let countriesCache: { data: CountryOption[]; expires: number } | null = null;
 const citiesCache = new Map<string, { data: string[]; expires: number }>();
+const provincesCache = new Map<string, { data: string[]; expires: number }>();
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -66,6 +69,22 @@ async function fetchCountriesFromApi(): Promise<CountryOption[]> {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+async function fetchProvincesFromApi(country: string): Promise<string[]> {
+  const json = await fetchJson<{ error: boolean; data?: { states?: Array<{ name: string }> } }>(
+    `https://countriesnow.space/api/v0.1/countries/states/q?country=${encodeURIComponent(country)}`
+  );
+  if (json.error) throw new Error(`Provinces API failed for ${country}`);
+  return (json.data?.states ?? []).map((s) => s.name).sort((a, b) => a.localeCompare(b));
+}
+
+async function fetchProvinceCitiesFromApi(country: string, province: string): Promise<string[]> {
+  const json = await fetchJson<{ error: boolean; data?: string[] }>(
+    `https://countriesnow.space/api/v0.1/countries/state/cities/q?country=${encodeURIComponent(country)}&state=${encodeURIComponent(province)}`
+  );
+  if (json.error) throw new Error(`Cities API failed for ${province}, ${country}`);
+  return [...(json.data ?? [])].sort((a, b) => a.localeCompare(b));
+}
+
 async function fetchCitiesFromApi(country: string): Promise<string[]> {
   const json = await fetchJson<{ error: boolean; data?: string[] }>(
     'https://countriesnow.space/api/v0.1/countries/cities',
@@ -85,26 +104,26 @@ async function fetchCitiesFromApi(country: string): Promise<string[]> {
 
 async function tryIpWho(ip: string | undefined): Promise<GeoLocation | null> {
   const url = lookupIp(ip) ? `https://ipwho.is/${lookupIp(ip)}` : 'https://ipwho.is/';
-  const json = await fetchJson<{ success: boolean; country?: string; city?: string }>(url);
+  const json = await fetchJson<{ success: boolean; country?: string; city?: string; region?: string }>(url);
   if (!json.success || !json.country) return null;
-  return { country: json.country, city: json.city || '' };
+  return { country: json.country, city: json.city || '', region: json.region || '' };
 }
 
 async function tryIpApiCo(ip: string | undefined): Promise<GeoLocation | null> {
   const url = lookupIp(ip) ? `https://ipapi.co/${lookupIp(ip)}/json/` : 'https://ipapi.co/json/';
-  const json = await fetchJson<{ country_name?: string; city?: string; error?: boolean }>(url);
+  const json = await fetchJson<{ country_name?: string; city?: string; region?: string; error?: boolean }>(url);
   if (json.error || !json.country_name) return null;
-  return { country: json.country_name, city: json.city || '' };
+  return { country: json.country_name, city: json.city || '', region: json.region || '' };
 }
 
 async function tryIpApiCom(ip: string | undefined): Promise<GeoLocation | null> {
   const target = lookupIp(ip);
   const url = target
-    ? `http://ip-api.com/json/${target}?fields=status,country,city`
-    : 'http://ip-api.com/json/?fields=status,country,city';
-  const json = await fetchJson<{ status: string; country?: string; city?: string }>(url);
+    ? `http://ip-api.com/json/${target}?fields=status,country,city,regionName`
+    : 'http://ip-api.com/json/?fields=status,country,city,regionName';
+  const json = await fetchJson<{ status: string; country?: string; city?: string; regionName?: string }>(url);
   if (json.status !== 'success' || !json.country) return null;
-  return { country: json.country, city: json.city || '' };
+  return { country: json.country, city: json.city || '', region: json.regionName || '' };
 }
 
 export class GeoService {
@@ -136,6 +155,32 @@ export class GeoService {
     const data = await fetchCitiesFromApi(matched.name);
     citiesCache.set(cacheKey, { data, expires: now + CITIES_CACHE_TTL_MS });
     return data;
+  }
+
+  /** Provinces or states of a country; empty when the source has none. */
+  async listProvinces(country: string): Promise<string[]> {
+    const matched = matchCountryInList(country, await this.listCountries());
+    if (!matched) throw new AppError('GEO_PROVINCES_FAILED', 'Country not found', 404);
+    const now = Date.now();
+    const cached = provincesCache.get(matched.name);
+    if (cached && cached.expires > now) return cached.data;
+    const data = await fetchProvincesFromApi(matched.name);
+    provincesCache.set(matched.name, { data, expires: now + CACHE_TTL_MS });
+    return data;
+  }
+
+  /** Cities of one province; falls back to the whole country when the province has none listed. */
+  async listCitiesByProvince(country: string, province: string): Promise<string[]> {
+    const matched = matchCountryInList(country, await this.listCountries());
+    if (!matched) throw new AppError('GEO_CITIES_FAILED', 'Country not found', 404);
+    const key = `${matched.name}|${province}`;
+    const now = Date.now();
+    const cached = citiesCache.get(key);
+    if (cached && cached.expires > now) return cached.data;
+    const data = await fetchProvinceCitiesFromApi(matched.name, province);
+    const result = data.length ? data : await this.listCitiesByCountry(matched.name);
+    citiesCache.set(key, { data: result, expires: now + CITIES_CACHE_TTL_MS });
+    return result;
   }
 
   async geocodeCity(country: string, city: string): Promise<GeoCoords> {

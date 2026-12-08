@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { fetchCitiesByCountry, fetchCountries, fetchLocationFromIp } from '@/lib/location-api';
+import { fetchCitiesByCountry, fetchCountries, fetchLocationFromIp, fetchProvinces } from '@/lib/location-api';
 
 export function useCountries() {
   return useQuery({
@@ -9,11 +9,21 @@ export function useCountries() {
   });
 }
 
-export function useCities(country: string) {
+export function useProvinces(country: string, enabled = true) {
   return useQuery({
-    queryKey: ['cities', country],
-    queryFn: () => fetchCitiesByCountry(country),
-    enabled: !!country,
+    queryKey: ['provinces', country],
+    queryFn: () => fetchProvinces(country),
+    enabled: enabled && !!country,
+    staleTime: 1000 * 60 * 60 * 24,
+  });
+}
+
+/** Cities of a country, or of one province when it is given. */
+export function useCities(country: string, province?: string, enabled = true) {
+  return useQuery({
+    queryKey: ['cities', country, province ?? ''],
+    queryFn: () => fetchCitiesByCountry(country, province),
+    enabled: enabled && !!country,
     staleTime: 1000 * 60 * 60,
   });
 }
