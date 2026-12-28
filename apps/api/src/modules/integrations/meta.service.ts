@@ -11,21 +11,24 @@ import type {
   MetaSubmitScoreInput,
   MetaBallsInput,
   LiveBallEvent,
+  InningsResume,
 } from '@vr-tournament/shared';
 import {
+  CHALLENGE_PHASE,
   DRAW_PHASE,
   INNINGS_HEARTBEAT_INTERVAL_SECONDS,
   INNINGS_HEARTBEAT_TIMEOUT_MS,
+  LATEST_BALL_ORDER_SQL,
   MATCH_RESULT_VISIBILITY_MS,
   NO_SCORE,
   QUEUE_MEMBER,
-  ballLabel,
   ballsPerInnings,
   chaseTargetFor,
   generateBotInnings,
   neededToWin,
   isSlotEnded,
   knockoutRoundLabel,
+  legalBallsAfter,
   isSlotStartPast,
   isTurnHoldActive,
   normalizeOvers,
@@ -37,14 +40,16 @@ import {
 import type { RedisClient } from '../../lib/redis.js';
 import type { Env } from '../../config/env.js';
 import { mapMatch } from '../../lib/mappers.js';
+import { notifyChallengeTarget } from '../../lib/challenge-notify.js';
 import { buildPlayerCard } from '../../lib/player-card.js';
 import { notifyOpponentPlayed } from '../../lib/draw-notify.js';
 import { AppError } from '../../lib/response.js';
-import { applyMatchOutcome, assertMatchSlotPlayable } from '../../lib/match-outcome.js';
+import { applyMatchOutcome, assertMatchSlotPlayable, type Queryable } from '../../lib/match-outcome.js';
 import { requeuePlayer } from '../../lib/requeue-player.js';
 import { enqueueCloseRoundNow, enqueuePairNow } from '../../lib/matchmaking-queue.js';
 import { emitMatchUpdated } from '../../socket/sync-events.js';
 import { emitLive } from '../../socket/emitters.js';
+import { toLiveBall } from '../live/live.service.js';
 import { syncAchievementsQuietly } from '../../lib/achievements.js';
 
 /** "Semi-final", "Round 2"…; draw matches carry their label, classic ones derive it from the round. */
@@ -74,7 +79,7 @@ function drawTieReplay(
   opponentInnings: number | null
 ): MetaMatchDecision | null {
   const tie = ((row.result ?? {}) as { lastTie?: { player1Score: number; player2Score: number; at: string } }).lastTie;
-  if (row.phase !== DRAW_PHASE || !tie || myInnings !== null || opponentInnings !== null) return null;
+  if ((row.phase !== DRAW_PHASE && row.phase !== CHALLENGE_PHASE) || !tie || myInnings !== null || opponentInnings !== null) return null;
   const isP1 = row.player1_id === userId;
   return {
     matchId: row.id as string,
@@ -206,6 +211,8 @@ export class MetaIntegrationService {
    * Rating, standings, the next round and the notifications are one
    * implementation rather than two that have to be kept in step.
    *
+   * `submitScore` calls this straight after a draw score; the poll is the backup.
+   *
    * Two shapes arrive here:
    *
    *  - The player already batted this round, so their solo innings is the
@@ -216,7 +223,7 @@ export class MetaIntegrationService {
    *    number the player is shown are written together, so they can never see a
    *    chase with nothing to chase.
    */
-  private async playPendingBotInnings(userId: string): Promise<void> {
+  private async playPendingBotInnings(userId: string, matchId: string | null = null): Promise<void> {
     const pending = await this.pool.query(
       `SELECT m.id, m.player1_id, m.player2_id, m.tournament_id, m.phase,
               m.round_number, m.time_slot_id, m.result,
@@ -227,8 +234,9 @@ export class MetaIntegrationService {
        WHERE (m.player1_id = $1 OR m.player2_id = $1)
          AND m.status IN ('confirmed', 'in_progress')
          AND bot.is_bot = TRUE
+         AND ($2::uuid IS NULL OR m.id = $2::uuid)
        ORDER BY m.created_at ASC`,
-      [userId]
+      [userId, matchId]
     );
     for (const row of pending.rows) await this.playBotInnings(userId, row as BotMatchRow);
   }
@@ -410,39 +418,52 @@ export class MetaIntegrationService {
   }
 
   /**
-   * Started innings that stopped sending heartbeats count as 0.
-   * Runs lazily on every headset call that touches these matches; the worker covers round close.
+   * Started innings that stopped sending heartbeats give up the turn, so the opponent is never blocked.
+   * With no ball bowled the attempt is forgotten; otherwise it stays, to be resumed from the last ball.
    */
-  private async expireAbandonedInnings(matchIds: string[]): Promise<void> {
+  private async pauseStaleInnings(matchIds: string[]): Promise<void> {
     if (matchIds.length === 0) return;
-    const stale = await this.pool.query(
-      `SELECT a.match_id, a.user_id
+    const stale = `last_heartbeat_at < NOW() - ($2::bigint * INTERVAL '1 millisecond')`;
+    const params = [matchIds, INNINGS_HEARTBEAT_TIMEOUT_MS];
+    await this.pool.query(
+      `UPDATE matches m SET active_player_id = NULL, active_player_since = NULL
        FROM innings_attempts a
-       JOIN matches m ON m.id = a.match_id
-       WHERE a.match_id = ANY($1)
-         AND m.status IN ('confirmed', 'in_progress')
-         AND a.last_heartbeat_at < NOW() - ($2::bigint * INTERVAL '1 millisecond')
-         AND NOT EXISTS (SELECT 1 FROM match_innings mi WHERE mi.match_id = a.match_id AND mi.user_id = a.user_id)`,
-      [matchIds, INNINGS_HEARTBEAT_TIMEOUT_MS]
+       WHERE a.match_id = ANY($1) AND a.${stale}
+         AND m.id = a.match_id AND m.active_player_id = a.user_id`,
+      params
     );
-    for (const r of stale.rows) {
-      try {
-        await this.submitScore(r.match_id as string, { userId: r.user_id as string, score: 0 }, { source: 'abandoned' });
-      } catch (err) {
-        // A closed round or a race with a real score: the worker or that score already settled it.
-        if (!(err instanceof AppError)) console.error('Abandoned innings could not be recorded:', err);
-      }
-    }
+    await this.pool.query(
+      `DELETE FROM innings_attempts a
+       WHERE a.match_id = ANY($1) AND a.${stale}
+         AND NOT EXISTS (SELECT 1 FROM innings_balls b WHERE b.match_id = a.match_id AND b.user_id = a.user_id)
+         AND NOT EXISTS (SELECT 1 FROM match_innings mi WHERE mi.match_id = a.match_id AND mi.user_id = a.user_id)`,
+      params
+    );
   }
 
-  /** The batter pressed Play: claims the turn (when batting first) and starts the one allowed attempt. */
-  async startInnings(matchId: string, userId: string) {
-    await this.expireAbandonedInnings([matchId]);
+  /** Where this player's unfinished innings stands; null when no ball has been bowled. */
+  private async resumePoint(db: Queryable, matchId: string, userId: string): Promise<InningsResume | null> {
+    const last = (
+      await db.query(
+        `SELECT seq, extra_no, total_runs, wickets_lost FROM innings_balls
+         WHERE match_id = $1 AND user_id = $2 ORDER BY ${LATEST_BALL_ORDER_SQL} LIMIT 1`,
+        [matchId, userId]
+      )
+    ).rows[0];
+    if (!last) return null;
+    const legalBalls = legalBallsAfter(Number(last.seq), Number(last.extra_no));
+    return { nextBall: legalBalls + 1, legalBalls, totalRuns: Number(last.total_runs), wicketsLost: Number(last.wickets_lost) };
+  }
+
+  /** The batter pressed Play: claims the turn (when batting first), or carries on an innings from its last ball. */
+  async startInnings(matchId: string, userId: string, canResume = false) {
+    await this.pauseStaleInnings([matchId]);
     const client = await this.pool.connect();
     let startedAt: Date;
     let chaseTarget = NO_SCORE;
     let overs = 1;
     let players: string[] = [];
+    let resume: InningsResume | null = null;
     let tournamentId: string | null = null;
     try {
       await client.query('BEGIN');
@@ -457,7 +478,9 @@ export class MetaIntegrationService {
       players = [m.player1_id, m.player2_id];
       tournamentId = m.tournament_id ?? null;
       await assertMatchSlotPlayable(client, m.time_slot_id, { tournament_id: m.tournament_id, round_number: m.round_number });
-      if (m.tournament_id) {
+      if (m.overs != null) {
+        overs = normalizeOvers(m.overs);
+      } else if (m.tournament_id) {
         overs = normalizeOvers((await client.query(`SELECT overs FROM tournaments WHERE id = $1`, [m.tournament_id])).rows[0]?.overs);
       }
 
@@ -471,8 +494,10 @@ export class MetaIntegrationService {
          FROM innings_attempts WHERE match_id = $1`,
         [matchId, INNINGS_HEARTBEAT_TIMEOUT_MS]
       );
-      if (attempts.rows.some((r) => r.user_id === userId)) {
-        throw new AppError('INNINGS_ALREADY_STARTED', 'Your innings has already started — finish it, or it counts as 0', 409);
+      // Before the first ball, pressing Play again is harmless; after it, only a resume may carry on.
+      resume = await this.resumePoint(client, matchId, userId);
+      if (resume && !canResume) {
+        throw new AppError('INNINGS_ALREADY_STARTED', 'Your innings has already started — resume it from the last ball', 409);
       }
 
       const theirs = innings.rows.find((r) => r.user_id === opponentId);
@@ -494,7 +519,9 @@ export class MetaIntegrationService {
 
       startedAt = (
         await client.query(
-          `INSERT INTO innings_attempts (match_id, user_id) VALUES ($1, $2) RETURNING started_at`,
+          `INSERT INTO innings_attempts (match_id, user_id) VALUES ($1, $2)
+           ON CONFLICT (match_id, user_id) DO UPDATE SET last_heartbeat_at = NOW()
+           RETURNING started_at`,
           [matchId, userId]
         )
       ).rows[0].started_at as Date;
@@ -522,14 +549,26 @@ export class MetaIntegrationService {
       chaseTarget,
       overs,
       ballsPerInnings: ballsPerInnings(overs),
+      resume,
       heartbeatIntervalSeconds: INNINGS_HEARTBEAT_INTERVAL_SECONDS,
       abandonAfterSeconds: INNINGS_HEARTBEAT_TIMEOUT_MS / 1000,
     };
   }
 
-  /** Keeps a started innings alive; three minutes without one and it counts as 0. */
+  /** Keeps a started innings alive; three minutes without one and it is paused. */
   async heartbeat(matchId: string, userId: string) {
-    await this.expireAbandonedInnings([matchId]);
+    await this.pauseStaleInnings([matchId]);
+    const takenOver = await this.pool.query(
+      `SELECT 1 FROM innings_attempts mine
+       JOIN innings_attempts theirs ON theirs.match_id = mine.match_id AND theirs.user_id <> mine.user_id
+       WHERE mine.match_id = $1 AND mine.user_id = $2
+         AND theirs.last_heartbeat_at > NOW() - ($3::bigint * INTERVAL '1 millisecond')
+         AND NOT EXISTS (SELECT 1 FROM match_innings mi WHERE mi.match_id = mine.match_id)`,
+      [matchId, userId, INNINGS_HEARTBEAT_TIMEOUT_MS]
+    );
+    if (takenOver.rowCount) {
+      throw new AppError('INNINGS_PAUSED', 'You were away, so your opponent is batting now — resume your innings when they finish', 409);
+    }
     const alive = await this.pool.query(
       `UPDATE innings_attempts a SET last_heartbeat_at = NOW()
        WHERE a.match_id = $1 AND a.user_id = $2
@@ -543,7 +582,7 @@ export class MetaIntegrationService {
         [matchId, userId]
       );
       if (recorded.rows[0]?.source === 'abandoned') {
-        throw new AppError('INNINGS_ABANDONED', 'No heartbeat for 3 minutes — this innings was counted as 0', 409);
+        throw new AppError('INNINGS_ABANDONED', 'The round closed before this innings finished — the runs made so far were counted', 409);
       }
       if (recorded.rows[0]) throw new AppError('CONFLICT', 'Your innings is already recorded', 409);
       throw new AppError('INNINGS_NOT_STARTED', 'Start the innings first', 409);
@@ -563,25 +602,26 @@ export class MetaIntegrationService {
     const beat = await this.heartbeat(matchId, userId);
     const m = (
       await this.pool.query(
-        `SELECT m.player1_id, m.player2_id, m.tournament_id, t.overs, u.username
+        `SELECT m.player1_id, m.player2_id, m.tournament_id, COALESCE(m.overs, t.overs) AS overs, u.username
          FROM matches m LEFT JOIN tournaments t ON t.id = m.tournament_id JOIN users u ON u.id = $2
          WHERE m.id = $1`,
         [matchId, userId]
       )
     ).rows[0];
     const perInnings = ballsPerInnings(normalizeOvers(m?.overs));
-    const balls = [...input.balls].sort((a, b) => a.seq - b.seq);
+    const balls = input.balls.map((b) => ({ ...b, extraNo: b.extraNo ?? 0 }));
+    balls.sort((a, b) => a.seq - b.seq || (a.extraNo || Infinity) - (b.extraNo || Infinity));
     if (balls.some((b) => b.seq > perInnings)) {
       throw new AppError('VALIDATION_ERROR', `This match has ${perInnings} balls per innings`, 400);
     }
 
     const inserted = await this.pool.query(
-      `INSERT INTO innings_balls (match_id, user_id, seq, runs, is_wicket, total_runs, wickets_lost)
-       SELECT $1, $2, b.seq, b.runs, b.wicket, b.total_runs, b.wickets_lost
-       FROM unnest($3::smallint[], $4::smallint[], $5::boolean[], $6::smallint[], $7::smallint[])
-            AS b(seq, runs, wicket, total_runs, wickets_lost)
-       ON CONFLICT (match_id, user_id, seq) DO NOTHING
-       RETURNING seq, runs, is_wicket, total_runs, wickets_lost, created_at`,
+      `INSERT INTO innings_balls (match_id, user_id, seq, runs, is_wicket, total_runs, wickets_lost, extra_no, extra, bowler_type, speed_kph)
+       SELECT $1, $2, b.seq, b.runs, b.wicket, b.total_runs, b.wickets_lost, b.extra_no, b.extra, b.bowler_type, b.speed_kph
+       FROM unnest($3::smallint[], $4::smallint[], $5::boolean[], $6::smallint[], $7::smallint[], $8::smallint[], $9::text[], $10::text[], $11::smallint[])
+            AS b(seq, runs, wicket, total_runs, wickets_lost, extra_no, extra, bowler_type, speed_kph)
+       ON CONFLICT (match_id, user_id, seq, extra_no) DO NOTHING
+       RETURNING seq, runs, is_wicket, total_runs, wickets_lost, extra_no, extra, bowler_type, speed_kph, created_at`,
       [
         matchId,
         userId,
@@ -590,36 +630,27 @@ export class MetaIntegrationService {
         balls.map((b) => b.wicket ?? false),
         balls.map((b) => b.totalRuns),
         balls.map((b) => b.wicketsLost),
+        balls.map((b) => b.extraNo),
+        balls.map((b) => b.extra ?? null),
+        balls.map((b) => b.bowlerType ?? null),
+        balls.map((b) => b.speedKph ?? null),
       ]
     );
 
     const opponentId = m.player1_id === userId ? m.player2_id : m.player1_id;
     const theirs = (await this.pool.query(`SELECT score FROM match_innings WHERE match_id = $1 AND user_id = $2`, [matchId, opponentId])).rows[0];
     const target = theirs ? chaseTargetFor(Number(theirs.score)) : null;
-    const last = (
-      await this.pool.query(
-        `SELECT seq, total_runs, wickets_lost FROM innings_balls WHERE match_id = $1 AND user_id = $2 ORDER BY seq DESC LIMIT 1`,
-        [matchId, userId]
-      )
-    ).rows[0];
+    const now = await this.resumePoint(this.pool, matchId, userId);
 
     const rooms = [`match:${matchId}`, m.tournament_id ? `tournament:${m.tournament_id}` : ''];
-    for (const r of inserted.rows.sort((a, b) => Number(a.seq) - Number(b.seq))) {
+    for (const r of inserted.rows.map(toLiveBall).sort((a, b) => a.seq - b.seq || (a.extraNo || Infinity) - (b.extraNo || Infinity))) {
       const event: LiveBallEvent = {
         matchId,
         tournamentId: m.tournament_id ?? null,
         batterId: userId,
         batter: m.username as string,
-        ball: {
-          seq: Number(r.seq),
-          label: ballLabel(Number(r.seq)),
-          runs: Number(r.runs),
-          wicket: r.is_wicket === true,
-          totalRuns: Number(r.total_runs),
-          wicketsLost: Number(r.wickets_lost),
-          at: (r.created_at as Date).toISOString(),
-        },
-        needed: neededToWin(target, Number(r.total_runs), Number(r.seq), perInnings),
+        ball: r,
+        needed: neededToWin(target, r.totalRuns, legalBallsAfter(r.seq, r.extraNo), perInnings),
       };
       emitLive(rooms, 'live:ball', event);
     }
@@ -628,10 +659,10 @@ export class MetaIntegrationService {
     return {
       accepted,
       duplicates: balls.length - accepted,
-      legalBalls: Number(last?.seq ?? 0),
-      totalRuns: Number(last?.total_runs ?? 0),
-      wicketsLost: Number(last?.wickets_lost ?? 0),
-      needed: neededToWin(target, Number(last?.total_runs ?? 0), Number(last?.seq ?? 0), perInnings),
+      legalBalls: now?.legalBalls ?? 0,
+      totalRuns: now?.totalRuns ?? 0,
+      wicketsLost: now?.wicketsLost ?? 0,
+      needed: neededToWin(target, now?.totalRuns ?? 0, now?.legalBalls ?? 0, perInnings),
       abandonsAt: beat.abandonsAt,
     };
   }
@@ -685,14 +716,15 @@ export class MetaIntegrationService {
   async getCurrentMatch(
     userId: string,
     tournamentId?: string | null,
-    explicitStart = false
+    explicitStart = false,
+    matchId: string | null = null
   ): Promise<MetaCurrentMatchResponse> {
-    // Abandoned innings become 0 before anything is read, so the opponent sees the real state.
+    // Innings left behind give up the turn before anything is read, so the opponent sees the real state.
     const open = await this.pool.query(
       `SELECT id FROM matches WHERE (player1_id = $1 OR player2_id = $1) AND status IN ('confirmed', 'in_progress')`,
       [userId]
     );
-    await this.expireAbandonedInnings(open.rows.map((r) => r.id as string));
+    await this.pauseStaleInnings(open.rows.map((r) => r.id as string));
 
     // Before anything is read: a bot opponent bats on the player's first poll,
     // so the answer below already reflects its innings — either as the target
@@ -710,7 +742,7 @@ export class MetaIntegrationService {
               m.venue_id, m.time_slot_id,
               opp.username AS opponent_username,
               v.name AS venue_name,
-              t.name AS tournament_name, COALESCE(t.overs, 1) AS overs,
+              t.name AS tournament_name, COALESCE(m.overs, t.overs, 1) AS overs, m.play_by,
               ts.start_time AS slot_start, ts.end_time AS slot_end,
               tr.starts_at AS round_starts, tr.ends_at AS round_ends
        FROM matches m
@@ -722,10 +754,13 @@ export class MetaIntegrationService {
        WHERE (m.player1_id = $1 OR m.player2_id = $1)
          AND m.status IN ('pending_confirmation', 'confirmed', 'in_progress')
          AND ($2::uuid IS NULL OR m.tournament_id = $2::uuid)
+         AND ($3::uuid IS NULL OR m.id = $3::uuid)
+       -- A challenge never goes ahead of a tournament match.
        ORDER BY (m.status <> 'pending_confirmation') DESC,
-                COALESCE(ts.end_time, tr.ends_at) ASC NULLS LAST,
+                (m.phase IS NOT DISTINCT FROM 'challenge') ASC,
+                COALESCE(ts.end_time, tr.ends_at, m.play_by) ASC NULLS LAST,
                 m.created_at DESC`,
-      [userId, tournamentId ?? null]
+      [userId, tournamentId ?? null, matchId]
     );
 
     const playable = activeMatch.rows.filter((r) => r.status !== 'pending_confirmation');
@@ -744,11 +779,14 @@ export class MetaIntegrationService {
       overs: normalizeOvers(r.overs),
       ballsPerInnings: ballsPerInnings(r.overs),
       opponent: r.opponent_username as string,
+      isChallenge: r.phase === CHALLENGE_PHASE,
       state: battedIn.has(r.id as string) ? 'waiting_for_opponent' : 'your_turn',
-      deadline: ((r.slot_end ?? r.round_ends) as Date | null)?.toISOString() ?? null,
+      deadline: ((r.slot_end ?? r.round_ends ?? r.play_by) as Date | null)?.toISOString() ?? null,
     }));
 
-    const row = activeMatch.rows[0];
+    let row = activeMatch.rows[0];
+    // Queued for a classic tournament: a challenge must not hide the queue unless it was asked for.
+    if (row?.phase === CHALLENGE_PHASE && !matchId && (await this.redis.sismember(QUEUE_MEMBER, userId))) row = undefined;
     if (row && row.status !== 'pending_confirmation') {
       const opponentId = row.player1_id === userId ? row.player2_id : row.player1_id;
 
@@ -848,7 +886,7 @@ export class MetaIntegrationService {
           timeSlotId: row.time_slot_id ?? null,
           // Draw matches have no slot: the round is the play window.
           startTime: (row.slot_start ?? (row.phase === DRAW_PHASE ? row.round_starts : null))?.toISOString() ?? null,
-          endTime: (row.slot_end ?? (row.phase === DRAW_PHASE ? row.round_ends : null))?.toISOString() ?? null,
+          endTime: (row.slot_end ?? (row.phase === DRAW_PHASE ? row.round_ends : row.play_by))?.toISOString() ?? null,
           chaseTarget,
           amChasing,
           amSettingTarget,
@@ -860,6 +898,7 @@ export class MetaIntegrationService {
           turnFreesAt: oppAttempt?.fresh
             ? new Date((oppAttempt.last_heartbeat_at as Date).getTime() + INNINGS_HEARTBEAT_TIMEOUT_MS).toISOString()
             : null,
+          resume: myAttempt ? await this.resumePoint(this.pool, row.id, userId) : null,
         },
         // Only a draw match replayed after a tie has a decision to report while still open.
         lastResult: drawTieReplay(row, userId, myInnings, opponentInnings),
@@ -999,10 +1038,9 @@ export class MetaIntegrationService {
     });
   }
 
-  async submitScore(matchId: string, input: MetaSubmitScoreInput, opts: { source?: 'meta' | 'abandoned' } = {}) {
+  async submitScore(matchId: string, input: MetaSubmitScoreInput) {
     const { userId, score } = input;
-    const source = opts.source ?? 'meta';
-    const stats = source === 'abandoned' ? { fours: null, sixes: null, wicketsLost: null } : battingStats(input);
+    const stats = battingStats(input);
 
     // Claim this player's half of the scoreline under a row lock. Two headsets
     // finishing at the same instant used to read the same empty result and both
@@ -1084,10 +1122,12 @@ export class MetaIntegrationService {
       // with), or when they hold the match. Anyone else is being told to wait,
       // and a score arriving from them is an innings played blind — the exact
       // parallel play this prevents.
-      if (!theirs && source !== 'abandoned') {
+      if (!theirs) {
         const holder = match.active_player_id as string | null;
         const heldSince = match.active_player_since as Date | null;
-        const oversRow = match.tournament_id
+        const oversRow = match.overs != null
+          ? { rows: [{ overs: Number(match.overs) }] }
+          : match.tournament_id
           ? await client.query(`SELECT overs FROM tournaments WHERE id = $1`, [match.tournament_id])
           : { rows: [] as Array<{ overs: number }> };
         const holdMs = turnHoldMsForOvers(normalizeOvers(oversRow.rows[0]?.overs));
@@ -1113,8 +1153,8 @@ export class MetaIntegrationService {
 
       await client.query(
         `INSERT INTO match_innings (match_id, user_id, score, source, balls_faced, fours, sixes, wickets_lost)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [matchId, userId, score, source, input.ballsFaced ?? null, stats.fours, stats.sixes, stats.wicketsLost]
+         VALUES ($1, $2, $3, 'meta', $4, $5, $6, $7)`,
+        [matchId, userId, score, input.ballsFaced ?? null, stats.fours, stats.sixes, stats.wicketsLost]
       );
 
       // Matches paired before the setter's innings was recorded still carry an
@@ -1177,11 +1217,9 @@ export class MetaIntegrationService {
       state: 'done',
     });
     // The final score is official; a different ball-by-ball total is logged for review.
-    const lastBall = (
-      await this.pool.query(`SELECT total_runs FROM innings_balls WHERE match_id = $1 AND user_id = $2 ORDER BY seq DESC LIMIT 1`, [matchId, userId])
-    ).rows[0];
-    if (lastBall && Number(lastBall.total_runs) !== score) {
-      console.warn(`[balls] total mismatch match=${matchId} user=${userId} balls=${lastBall.total_runs} final=${score}`);
+    const lastBall = await this.resumePoint(this.pool, matchId, userId);
+    if (lastBall && lastBall.totalRuns !== score) {
+      console.warn(`[balls] total mismatch match=${matchId} user=${userId} balls=${lastBall.totalRuns} final=${score}`);
     }
 
     const p1 = updated.player1Score;
@@ -1197,10 +1235,17 @@ export class MetaIntegrationService {
       if (!bothInningsIn && match.phase === DRAW_PHASE && this.env) {
         await notifyOpponentPlayed(this.pool, this.env, matchId, userId, score);
       }
+      if (!bothInningsIn && match.phase === CHALLENGE_PHASE && this.env) {
+        await notifyChallengeTarget(this.pool, this.env, matchId, userId, score);
+      }
       // 4s, 6s and runs from this innings can unlock titles and badges straight away.
       await syncAchievementsQuietly(this.pool, [userId], this.env);
       // First innings in: both dashboards refresh now, not on the next poll.
       emitMatchUpdated([match.player1_id, match.player2_id], { matchId, status: 'in_progress', tournamentId: match.tournament_id });
+      // A bot chases now: headsets often close without polling again. The score is saved, so a failure must not fail it.
+      if (match.phase === DRAW_PHASE) {
+        await this.playPendingBotInnings(userId, matchId).catch((err) => console.error(`Bot innings failed for match ${matchId}:`, err));
+      }
       const full = await this.pool.query(`${MATCH_SELECT} WHERE m.id = $1`, [matchId]);
       return toMetaMatchResponse(full.rows[0], userId);
     }
@@ -1241,6 +1286,7 @@ export class MetaIntegrationService {
       `SELECT id FROM matches
        WHERE (player1_id = $1 OR player2_id = $1)
          AND status IN ('pending_confirmation', 'confirmed', 'in_progress')
+         AND phase IS DISTINCT FROM 'challenge'
        LIMIT 1`,
       [userId]
     );

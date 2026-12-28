@@ -2,6 +2,7 @@ import { Link, Navigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BuybackOption, PlayerCardTournament, PlayerDashboard, Tournament } from '@vr-tournament/shared';
 import { LatestBadges, LiveNow, NextUp, OpenToJoin, RecentForm, StatStrip, TierProgress } from '@/components/dashboard/DashboardPanels';
+import { ChallengesPanel } from '@/components/challenges/ChallengesPanel';
 import { TitleByName } from '@/components/achievements/BadgeArt';
 import { oversLabel } from '@vr-tournament/shared';
 import { Headset, MapPin, Plus, Target, Trophy, Swords } from 'lucide-react';
@@ -67,7 +68,6 @@ export function MyTournamentsPage() {
       </header>
 
       <NextUp tournaments={card.tournaments} />
-      {dashboard.data && <StatStrip stats={dashboard.data.stats} />}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <section className="lg:col-span-2 space-y-4" aria-label="My tournaments">
@@ -96,13 +96,20 @@ export function MyTournamentsPage() {
               <TournamentCard key={t.id} t={t} buyback={buybacks.data?.find((b) => b.tournamentId === t.id) ?? null} />
             ))
           )}
+          <ChallengesPanel />
+          {dashboard.data && <StatStrip stats={dashboard.data.stats} />}
         </section>
 
         <aside className="space-y-3">
-          <MetaLinkCodeDisplay />
-          <p className="text-xs text-[var(--color-muted-foreground)] px-1">
-            Playing in VR — at home or at an arena? Type this code into the Quest app once so your scores land on your account.
-          </p>
+          {/* Only useful with a tournament to play; the profile page always has it. */}
+          {card.tournaments.some((t) => t.status !== 'finished') && (
+            <>
+              <MetaLinkCodeDisplay />
+              <p className="text-xs text-[var(--color-muted-foreground)] px-1">
+                Playing in VR — at home or at an arena? Type this code into the Quest app once so your scores land on your account.
+              </p>
+            </>
+          )}
           {dashboard.data && (
             <>
               <TierProgress stats={dashboard.data.stats} />
@@ -178,7 +185,15 @@ function TournamentCard({ t, buyback }: { t: PlayerCardTournament; buyback: Buyb
               <Swords className="h-4 w-4 text-[var(--color-primary)]" aria-hidden />
               vs {m.opponent}
             </span>
-            {m.state === 'your_turn' && m.opponentScore < 0 && !m.opponentBattingSince && (
+            {m.battingNow && (
+              <Link to={`/matches/${m.id}/live`} title="Open the live scorecard">
+                <Badge variant="success">You are batting — live scorecard</Badge>
+              </Link>
+            )}
+            {m.state === 'your_turn' && m.resume && !m.opponentBattingSince && (
+              <Badge variant="warning">Paused at {m.resume.totalRuns}/{m.resume.wicketsLost} — carry on in the Quest app</Badge>
+            )}
+            {m.state === 'your_turn' && m.opponentScore < 0 && !m.battingNow && !m.resume && !m.opponentBattingSince && (
               <Badge variant="success">You bat first — set the target in the Quest app</Badge>
             )}
             {m.state === 'your_turn' && m.opponentBattingSince && (

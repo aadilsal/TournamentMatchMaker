@@ -1,8 +1,43 @@
 import { BALLS_PER_OVER } from './overs.js';
 
+/** How a ball was bowled, as the headset reports it. */
+export const BOWLER_TYPES = ['fast', 'medium', 'spin', 'off_spin', 'leg_spin'] as const;
+export type BowlerType = (typeof BOWLER_TYPES)[number];
+
+const BOWLER_LABELS: Record<BowlerType, string> = {
+  fast: 'Fast', medium: 'Medium pace', spin: 'Spin', off_spin: 'Off spin', leg_spin: 'Leg spin',
+};
+
+/** "Fast · 142 km/h"; null when the headset sent neither. */
+export function bowlingText(b: { bowlerType?: BowlerType | null; speedKph?: number | null }): string | null {
+  const parts = [b.bowlerType ? BOWLER_LABELS[b.bowlerType] : null, b.speedKph ? `${b.speedKph} km/h` : null];
+  return parts.filter(Boolean).join(' · ') || null;
+}
+
+/** SQL order that puts an innings' latest delivery first: a ball number's wides come before the ball itself. */
+export const LATEST_BALL_ORDER_SQL = 'seq DESC, (extra_no = 0) DESC, extra_no DESC';
+
+/** Legal balls bowled once this delivery is done; a wide does not count. */
+export function legalBallsAfter(seq: number, extraNo: number): number {
+  return extraNo > 0 ? seq - 1 : seq;
+}
+
+/** Where a stopped innings carries on. */
+export interface InningsResume {
+  nextBall: number;
+  legalBalls: number;
+  totalRuns: number;
+  wicketsLost: number;
+}
+
 /** One ball as fans see it. */
 export interface LiveBall {
+  /** Ball number in the innings; a wide shares the number of the ball bowled again. */
   seq: number;
+  extra: 'wide' | null;
+  extraNo: number;
+  bowlerType: BowlerType | null;
+  speedKph: number | null;
   /** "2.3" — over 3, ball 3. */
   label: string;
   runs: number;
@@ -16,7 +51,8 @@ export interface LiveBall {
 export interface LiveInnings {
   userId: string;
   username: string;
-  state: 'waiting' | 'batting' | 'done';
+  /** `paused`: started, then the headset went away; it can be resumed. */
+  state: 'waiting' | 'batting' | 'paused' | 'done';
   runs: number;
   wickets: number;
   legalBalls: number;
@@ -75,7 +111,8 @@ export function ballLabel(seq: number): string {
 }
 
 /** Short commentary line for a ball. */
-export function commentaryFor(ball: Pick<LiveBall, 'runs' | 'wicket' | 'label'>, batter: string): string {
+export function commentaryFor(ball: Pick<LiveBall, 'runs' | 'wicket' | 'label'> & { extra?: 'wide' | null }, batter: string): string {
+  if (ball.extra === 'wide' && !ball.wicket) return `${ball.label} · Wide, ${ball.runs} run${ball.runs === 1 ? '' : 's'}. The ball is bowled again`;
   if (ball.wicket) return `${ball.label} · WICKET! ${batter} is out`;
   if (ball.runs === 6) return `${ball.label} · SIX! ${batter} sends it into the stands`;
   if (ball.runs === 4) return `${ball.label} · FOUR! ${batter} finds the boundary`;

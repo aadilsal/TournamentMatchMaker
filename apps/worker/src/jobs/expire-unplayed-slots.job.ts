@@ -32,6 +32,8 @@ export async function processExpireUnplayedSlotsJob(
        WHERE m.status IN ('confirmed', 'in_progress')
          -- Draw matches run to their round's deadline; draw-rounds settles them.
          AND m.phase IS DISTINCT FROM 'draw'
+         -- Challenges have their own deadline; expire-challenges closes them.
+         AND m.phase IS DISTINCT FROM 'challenge'
          AND (
            (ts.id IS NOT NULL AND ts.end_time < NOW())
            OR (m.time_slot_id IS NULL AND m.created_at < NOW() - INTERVAL '2 hours')
@@ -195,7 +197,7 @@ export async function processExpireUnplayedSlotsJob(
       const activeMatch = await client.query(
         `SELECT id FROM matches
          WHERE (player1_id = $1 OR player2_id = $1)
-           AND status IN ('confirmed', 'in_progress')
+           AND status IN ('confirmed', 'in_progress') AND phase IS DISTINCT FROM 'challenge'
          LIMIT 1`,
         [row.user_id]
       );

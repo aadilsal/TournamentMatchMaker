@@ -16,11 +16,18 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(__dirname, '../../../../.env'), override: true });
 
 const refunds: unknown[] = [];
+const stripeState: { createError: unknown; retrieveError: unknown; status: string } = { createError: null, retrieveError: null, status: 'succeeded' };
 jest.unstable_mockModule('stripe', () => ({
   default: class {
     paymentIntents = {
-      create: async () => ({ id: `pi_${Math.random().toString(36).slice(2)}`, client_secret: 'cs_test' }),
-      retrieve: async () => ({ status: 'succeeded', client_secret: 'cs_test' }),
+      create: async () => {
+        if (stripeState.createError) throw stripeState.createError;
+        return { id: `pi_${Math.random().toString(36).slice(2)}`, client_secret: 'cs_test' };
+      },
+      retrieve: async () => {
+        if (stripeState.retrieveError) throw stripeState.retrieveError;
+        return { status: stripeState.status, client_secret: 'cs_test' };
+      },
     };
     refunds = {
       create: async (params: unknown) => {
@@ -359,8 +366,9 @@ describe('headset play in a draw match', () => {
     const none = await pool.query(`SELECT COUNT(*)::int AS n FROM match_innings WHERE match_id = $1`, [matchId]);
     expect(none.rows[0].n).toBe(0);
 
-    await score(matchId, human, 22);
-    await current(human);
+    // No poll after the score: headsets close straight after submitting.
+    const sent = await score(matchId, human, 22);
+    expect(sent.body.data.status).toBe('completed');
     const m = await pool.query(`SELECT status, result FROM matches WHERE id = $1`, [matchId]);
     expect(m.rows[0].status).toBe('completed');
     expect(Math.abs((m.rows[0].result.player2Score as number) - 22)).toBeLessThanOrEqual(6);
@@ -452,6 +460,43 @@ describe('round 1 buybacks', () => {
 
     expect((await fulfil(tid, loser)).status).toBe('completed');
     expect(await participant(tid, loser)).toMatchObject({ status: 'active', round_number: 2 });
+  });
+
+  const checkoutFor = (tid: string, uid: string) =>
+    request(app).post(`/api/v1/tournaments/${tid}/buyback/checkout`).set(auth(uid)).send({});
+  const statusOf = (tid: string, uid: string, buybackId: string) =>
+    request(app).get(`/api/v1/tournaments/${tid}/buyback/${buybackId}`).set(auth(uid));
+
+  it('says payments are unavailable when Stripe rejects our key, and allows a retry', async () => {
+    const { tid, loser } = await loseRoundOne();
+    stripeState.createError = Object.assign(new Error('Expired API Key provided: sk_live_x'), { type: 'StripeAuthenticationError', code: 'api_key_expired' });
+    const res = await checkoutFor(tid, loser);
+    stripeState.createError = null;
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('PAYMENTS_UNAVAILABLE');
+    expect(res.body.error.message).not.toContain('sk_live');
+    expect((await checkoutFor(tid, loser)).status).toBe(201);
+  });
+
+  it('opens a fresh checkout when the old payment belongs to another Stripe account', async () => {
+    const { tid, loser } = await loseRoundOne();
+    const first = await checkoutFor(tid, loser);
+    stripeState.retrieveError = Object.assign(new Error('No such payment_intent'), { type: 'StripeInvalidRequestError', code: 'resource_missing' });
+    const second = await checkoutFor(tid, loser);
+    stripeState.retrieveError = null;
+    expect(second.status).toBe(201);
+    expect(second.body.data.buybackId).not.toBe(first.body.data.buybackId);
+  });
+
+  it('confirms the re-entry from the payment itself, even if the webhook never arrives', async () => {
+    const { tid, loser } = await loseRoundOne();
+    const { buybackId } = (await checkoutFor(tid, loser)).body.data;
+    stripeState.status = 'processing';
+    expect((await statusOf(tid, loser, buybackId)).body.data).toMatchObject({ status: 'pending', refunded: false });
+    stripeState.status = 'succeeded';
+    expect((await statusOf(tid, loser, buybackId)).body.data).toMatchObject({ status: 'completed', refunded: false });
+    expect(await participant(tid, loser)).toMatchObject({ status: 'active', round_number: 2 });
+    expect((await statusOf(tid, await user(), buybackId)).status).toBe(404);
   });
 
   it('refunds a buyback paid after round 1 closed', async () => {
@@ -624,25 +669,106 @@ describe('innings start, heartbeat, abandon and batting stats', () => {
     expect(waiting.opponentBattingSince).not.toBeNull();
     expect(waiting.turnFreesAt).not.toBeNull();
     expect((await start(matchId, a)).status).toBe(409);
-    expect((await start(matchId, b)).body.error.code).toBe('INNINGS_ALREADY_STARTED');
+    // No ball bowled yet, so pressing Play again is harmless.
+    expect((await start(matchId, b)).status).toBe(200);
     expect((await beat(matchId, b)).status).toBe(200);
     expect((await poll(b)).body.data.match.myInningsStartedAt).not.toBeNull();
   });
 
-  it('a batter-first who stops sending heartbeats scores 0, and the opponent chases 1', async () => {
+  const balls = (matchId: string, userId: string, list: Array<Record<string, unknown>>) =>
+    request(app).post(`/api/v1/integrations/meta/matches/${matchId}/balls`).set(meta).send({ userId, balls: list });
+  const resume = (matchId: string, userId: string) =>
+    request(app).post(`/api/v1/integrations/meta/matches/${matchId}/start`).set(meta).send({ userId, resume: true });
+  const inningsOf = async (matchId: string, userId: string) =>
+    (await pool.query(`SELECT score, source FROM match_innings WHERE match_id = $1 AND user_id = $2`, [matchId, userId])).rows[0];
+
+  it('taking the headset off before the first ball costs nothing: the player can start again', async () => {
     const [a, b] = [await user(), await user()];
     const { matchId } = await liveDrawMatch(a, b);
     await start(matchId, a);
     await goStale(matchId, a);
 
-    const chase = (await poll(b)).body.data.match;
-    expect(chase).toMatchObject({ amChasing: true, chaseTarget: 1, opponentScore: 0 });
-    const row = await pool.query(`SELECT score, source FROM match_innings WHERE match_id = $1 AND user_id = $2`, [matchId, a]);
-    expect(row.rows[0]).toMatchObject({ score: 0, source: 'abandoned' });
-    expect((await beat(matchId, a)).body.error.code).toBe('INNINGS_ABANDONED');
+    // The opponent is not blocked, and nobody was given a 0.
+    expect((await poll(b)).body.data.match).toMatchObject({ amSettingTarget: true, waitingForOpponent: false, chaseTarget: -1 });
+    expect(await inningsOf(matchId, a)).toBeUndefined();
+
+    const again = await start(matchId, a);
+    expect(again.status).toBe(200);
+    expect(again.body.data.resume).toBeNull();
   });
 
-  it('a chaser who abandons scores 0, so the target-setter wins', async () => {
+  it('resumes from the last ball after the headset was off for more than 3 minutes', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await liveDrawMatch(a, b);
+    await start(matchId, a);
+    await balls(matchId, a, [
+      { seq: 1, runs: 4, totalRuns: 4, wicketsLost: 0 },
+      { seq: 2, runs: 0, totalRuns: 4, wicketsLost: 1, wicket: true },
+    ]);
+    await goStale(matchId, a);
+
+    const state = { nextBall: 3, legalBalls: 2, totalRuns: 4, wicketsLost: 1 };
+    expect((await poll(a)).body.data.match.resume).toEqual(state);
+    // A build that cannot resume must not replay the whole innings.
+    expect((await start(matchId, a)).body.error.code).toBe('INNINGS_ALREADY_STARTED');
+
+    const back = await resume(matchId, a);
+    expect(back.status).toBe(200);
+    expect(back.body.data.resume).toEqual(state);
+    expect((await balls(matchId, a, [{ seq: 3, runs: 6, totalRuns: 10, wicketsLost: 1 }])).status).toBe(200);
+    expect((await score(matchId, a, 10)).status).toBe(200);
+    expect((await poll(b)).body.data.match).toMatchObject({ amChasing: true, chaseTarget: 11 });
+  });
+
+  it('calls an innings paused on the player card only once the headset has gone quiet', async () => {
+    const { buildPlayerCard } = await import('../lib/player-card.js');
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await liveDrawMatch(a, b);
+    await start(matchId, a);
+    await balls(matchId, a, [{ seq: 1, runs: 4, totalRuns: 4, wicketsLost: 0 }]);
+
+    const playing = (await buildPlayerCard(pool, a)).tournaments[0];
+    expect(playing.match).toMatchObject({ battingNow: true, resume: null });
+    expect(playing.statusText).toBe("You're batting now.");
+
+    await goStale(matchId, a);
+    const away = (await buildPlayerCard(pool, a)).tournaments[0];
+    expect(away.match).toMatchObject({ battingNow: false, resume: { nextBall: 2, totalRuns: 4 } });
+    expect(away.statusText).toContain('paused at 4/0');
+  });
+
+  it('counts people, not bots, as the players of a draw tournament', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await liveDrawMatch(a, b);
+    const tid = (await pool.query(`SELECT tournament_id FROM matches WHERE id = $1`, [matchId])).rows[0].tournament_id;
+    const count = async () => (await request(app).get(`/api/v1/tournaments/${tid}`)).body.data.registrationCount;
+    const before = await count();
+    const bot = await user({ bot: tid });
+    await pool.query(`INSERT INTO tournament_registrations (tournament_id, user_id, play_location) VALUES ($1, $2, 'home')`, [tid, bot]);
+    expect(await count()).toBe(before);
+  });
+
+  it('lets the opponent bat while the first batter is away, who then resumes as the chaser', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await liveDrawMatch(a, b);
+    await start(matchId, a);
+    await balls(matchId, a, [{ seq: 1, runs: 6, totalRuns: 6, wicketsLost: 0 }]);
+    await goStale(matchId, a);
+
+    expect((await start(matchId, b)).status).toBe(200);
+    expect((await resume(matchId, a)).status).toBe(409);
+    expect((await beat(matchId, a)).body.error.code).toBe('INNINGS_PAUSED');
+    expect((await balls(matchId, a, [{ seq: 2, runs: 6, totalRuns: 12, wicketsLost: 0 }])).body.error.code).toBe('INNINGS_PAUSED');
+
+    await score(matchId, b, 15);
+    const back = await resume(matchId, a);
+    expect(back.body.data).toMatchObject({ amChasing: true, chaseTarget: 16, resume: { nextBall: 2, totalRuns: 6 } });
+    await score(matchId, a, 20);
+    const m = await pool.query(`SELECT result FROM matches WHERE id = $1`, [matchId]);
+    expect(m.rows[0].result.winnerId).toBe(a);
+  });
+
+  it('a chaser who drops out keeps the innings open instead of losing with 0', async () => {
     const [a, b] = [await user(), await user()];
     const { matchId } = await liveDrawMatch(a, b);
     await current(a);
@@ -650,9 +776,9 @@ describe('innings start, heartbeat, abandon and batting stats', () => {
     expect((await start(matchId, b)).body.data).toMatchObject({ amChasing: true, chaseTarget: 19 });
     await goStale(matchId, b);
     await poll(a);
-    const m = await pool.query(`SELECT status, result FROM matches WHERE id = $1`, [matchId]);
-    expect(m.rows[0].status).toBe('completed');
-    expect(m.rows[0].result.winnerId).toBe(a);
+    const m = await pool.query(`SELECT status FROM matches WHERE id = $1`, [matchId]);
+    expect(m.rows[0].status).toBe('in_progress');
+    expect((await start(matchId, b)).status).toBe(200);
   });
 });
 
@@ -835,6 +961,48 @@ describe('ball by ball', () => {
     expect((await balls(matchId, a, [ball(1, 1, 1)])).status).toBe(409);
   });
 
+  it('a wide adds a run and the ball is bowled again', async () => {
+    const [a, b] = [await user(), await user()];
+    const { tid, matchId } = await liveDrawMatch(a, b);
+    await start(matchId, a);
+    const wide = (seq: number, extraNo: number, totalRuns: number) => ({ seq, extra: 'wide', extraNo, runs: 1, totalRuns, wicketsLost: 0 });
+    const res = await balls(matchId, a, [ball(1, 4, 4), wide(2, 1, 5), wide(2, 2, 6)]);
+    expect(res.body.data).toMatchObject({ accepted: 3, legalBalls: 1, totalRuns: 6 });
+
+    // The re-bowled ball keeps its number; a resend of everything is still harmless.
+    const replay = await balls(matchId, a, [wide(2, 1, 5), wide(2, 2, 6), ball(2, 6, 12)]);
+    expect(replay.body.data).toMatchObject({ accepted: 1, duplicates: 2, legalBalls: 2, totalRuns: 12 });
+
+    const side = (await request(app).get(`/api/v1/live/matches/${matchId}`)).body.data.innings[0];
+    expect(side).toMatchObject({ runs: 12, legalBalls: 2, overs: '0.2' });
+    expect(side.balls.map((x: { seq: number; extra: string | null }) => [x.seq, x.extra])).toEqual([[1, null], [2, 'wide'], [2, 'wide'], [2, null]]);
+    const live = (await request(app).get(`/api/v1/tournaments/${tid}/live`)).body.data.matches[0];
+    expect([live.player1, live.player2].find((s: { batting: boolean }) => s.batting).live).toEqual({ runs: 12, wickets: 0, overs: '0.2' });
+  });
+
+  it('a wide on the last ball leaves that ball to be bowled', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await liveDrawMatch(a, b);
+    await score(matchId, a, 10);
+    await start(matchId, b);
+    const res = await balls(matchId, b, [ball(5, 1, 8), { seq: 6, extra: 'wide', extraNo: 1, runs: 1, totalRuns: 9, wicketsLost: 0 }]);
+    expect(res.body.data).toMatchObject({ legalBalls: 5, needed: { runs: 2, balls: 1 } });
+  });
+
+  it('shows how each ball was bowled, and never loses a ball over a type it does not know', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await liveDrawMatch(a, b);
+    await start(matchId, a);
+    const res = await balls(matchId, a, [
+      { ...ball(1, 4, 4), bowlerType: 'fast', speedKph: 142.4 },
+      { ...ball(2, 0, 4), bowlerType: 'leg_spin' },
+      { ...ball(3, 1, 5), bowlerType: 'mystery', speedKph: 9999 },
+    ]);
+    expect(res.status).toBe(200);
+    const list = (await request(app).get(`/api/v1/live/matches/${matchId}`)).body.data.innings[0].balls;
+    expect(list.map((x: { bowlerType: string | null; speedKph: number | null }) => [x.bowlerType, x.speedKph])).toEqual([['fast', 142], ['leg_spin', null], [null, null]]);
+  });
+
   it('tells the chaser what they need after every ball', async () => {
     const [a, b] = [await user(), await user()];
     const { matchId } = await liveDrawMatch(a, b);
@@ -897,5 +1065,133 @@ describe('titles and badges', () => {
     expect(res.body.data.earnedCount).toBeGreaterThan(0);
     await settle();
     expect((await queued(a, 'achievement_unlocked')).length).toBe(before);
+  });
+});
+
+describe('replays and dashboard order', () => {
+  it('a replay after a tie starts from ball one, not from the tied innings', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await liveDrawMatch(a, b);
+    const post = (path: string, body: object) => request(app).post(`/api/v1/integrations/meta/matches/${matchId}/${path}`).set(meta).send(body);
+    expect((await post('start', { userId: a })).status).toBe(200);
+    await post('balls', { userId: a, balls: [{ seq: 1, runs: 4, wicket: false, totalRuns: 4, wicketsLost: 0 }] });
+    await score(matchId, a, 4);
+    expect((await score(matchId, b, 4)).status).toBe(200);
+
+    expect((await current(a)).body.data.match.resume).toBeNull();
+    const again = await post('start', { userId: a });
+    expect(again.status).toBe(200);
+    expect(again.body.data.resume).toBeNull();
+    const ball = await post('balls', { userId: a, balls: [{ seq: 1, runs: 6, wicket: false, totalRuns: 6, wicketsLost: 0 }] });
+    expect(ball.body.data).toMatchObject({ totalRuns: 6, legalBalls: 1 });
+  });
+
+  it('lists live tournaments first, then the next to start, then finished ones, newest first', async () => {
+    const me = await user();
+    const join = (tid: string) => pool.query(`INSERT INTO tournament_registrations (tournament_id, user_id, play_location) VALUES ($1, $2, 'home')`, [tid, me]);
+    const oldest = await tournament({ status: 'completed', startsIn: '-5 days' });
+    const newest = await tournament({ status: 'completed', startsIn: '-2 days' });
+    const nextMonth = await tournament({ startsIn: '9 days' });
+    const tomorrow = await tournament({ startsIn: '1 day' });
+    const liveNow = await tournament({ status: 'in_progress', startsIn: '-1 hour' });
+    for (const tid of [oldest, newest, nextMonth, tomorrow, liveNow]) await join(tid);
+    const res = await request(app).get('/api/v1/players/me/tournaments').set(auth(me));
+    expect(res.body.data.tournaments.map((t: { id: string }) => t.id)).toEqual([liveNow, tomorrow, nextMonth, newest, oldest]);
+  });
+});
+
+describe('friendly challenges', () => {
+  const nameOf = async (id: string) => (await pool.query(`SELECT username FROM users WHERE id = $1`, [id])).rows[0].username as string;
+  const challenge = async (from: string, to: string, overs = 2) =>
+    request(app).post('/api/v1/challenges').set(auth(from)).send({ username: await nameOf(to), overs });
+  const act = (id: string, who: string, action: string) => request(app).post(`/api/v1/challenges/${id}/${action}`).set(auth(who));
+  const list = async (who: string) => (await request(app).get('/api/v1/challenges').set(auth(who))).body.data;
+  const accepted = async (a: string, b: string) => {
+    const { id } = (await challenge(a, b)).body.data;
+    const res = await act(id, b, 'accept');
+    expect(res.status).toBe(200);
+    return { id: id as string, matchId: res.body.data.matchId as string };
+  };
+
+  it('is sent, accepted and played in the headset with its own overs', async () => {
+    const [a, b] = [await user(), await user()];
+    const sent = await challenge(a, b, 3);
+    expect(sent.status).toBe(201);
+    expect((await list(b))[0]).toMatchObject({ status: 'pending', direction: 'received', overs: 3, opponent: await nameOf(a) });
+    expect((await act(sent.body.data.id, a, 'accept')).status).toBe(404);
+    const matchId = (await act(sent.body.data.id, b, 'accept')).body.data.matchId;
+
+    const poll = await current(a);
+    expect(poll.body.data.match).toMatchObject({ id: matchId, overs: 3, roundLabel: 'Challenge' });
+    expect(poll.body.data.matches[0]).toMatchObject({ id: matchId, isChallenge: true, tournamentId: null, deadline: expect.any(String) });
+    const start = await request(app).post(`/api/v1/integrations/meta/matches/${matchId}/start`).set(meta).send({ userId: a });
+    expect(start.body.data).toMatchObject({ overs: 3, ballsPerInnings: 18 });
+    expect((await request(app).get(`/api/v1/live/matches/${matchId}`)).body.data).toMatchObject({ roundLabel: 'Challenge', overs: 3 });
+  });
+
+  it('decides a winner without touching points, records, badges or leaderboards', async () => {
+    const [a, b] = [await user(), await user()];
+    const before = (await pool.query(`SELECT id, rating_points, skill_tier FROM users WHERE id = ANY($1) ORDER BY id`, [[a, b]])).rows;
+    const { matchId } = await accepted(a, b);
+    await score(matchId, a, 190);
+    expect((await score(matchId, b, 191)).body.data.status).toBe('completed');
+
+    expect((await list(b))[0]).toMatchObject({ status: 'finished', result: 'won', myScore: 191, opponentScore: 190 });
+    expect((await list(a))[0]).toMatchObject({ status: 'finished', result: 'lost' });
+    expect((await pool.query(`SELECT id, rating_points, skill_tier FROM users WHERE id = ANY($1) ORDER BY id`, [[a, b]])).rows).toEqual(before);
+    expect((await pool.query(`SELECT 1 FROM user_achievements WHERE user_id = ANY($1)`, [[a, b]])).rows).toEqual([]);
+    const dash = (await request(app).get('/api/v1/players/me/dashboard').set(auth(b))).body.data;
+    expect(dash.stats).toMatchObject({ matches: 0, runs: 0, innings: 0 });
+    expect(dash.recentForm).toEqual([]);
+    const name = await nameOf(b);
+    expect(JSON.stringify((await request(app).get('/api/v1/leaderboards')).body.data)).not.toContain(`"${name}"`);
+    expect((await request(app).get(`/api/v1/players/${name}`)).body.data).toMatchObject({ totalMatches: 0, totalWins: 0 });
+    expect((await request(app).get(`/api/v1/players/${name}/stats`)).body.data.recentMatches).toEqual([]);
+    expect((await request(app).get(`/api/v1/players/me/tournaments`).set(auth(b))).body.data.record).toEqual({ played: 0, wins: 0, losses: 0 });
+  });
+
+  it('a tie is replayed', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await accepted(a, b);
+    await score(matchId, a, 12);
+    await score(matchId, b, 12);
+    const poll = (await current(b)).body.data;
+    expect(poll.match.id).toBe(matchId);
+    expect(poll.lastResult).toMatchObject({ outcome: 'tie' });
+  });
+
+  it('never takes the place of a tournament match, and can be opened by its id', async () => {
+    const [a, b] = [await user(), await user()];
+    const { matchId } = await accepted(a, b);
+    const cup = await liveDrawMatch(a, await user());
+    const poll = (await current(a)).body.data;
+    expect(poll.match.id).toBe(cup.matchId);
+    expect(poll.matches.map((m: { id: string }) => m.id)).toEqual([cup.matchId, matchId]);
+    const picked = await request(app).get('/api/v1/integrations/meta/matches/current').set(meta).query({ userId: a, matchId });
+    expect(picked.body.data.match.id).toBe(matchId);
+  });
+
+  it('refuses yourself, a bot, an unknown name, and a second open challenge to the same player', async () => {
+    const [a, b] = [await user(), await user()];
+    const bot = await user({ bot: await tournament() });
+    expect((await challenge(a, a)).status).toBe(400);
+    expect((await challenge(a, bot)).status).toBe(404);
+    expect((await request(app).post('/api/v1/challenges').set(auth(a)).send({ username: 'nobody-here' })).status).toBe(404);
+    expect((await challenge(a, b)).status).toBe(201);
+    expect((await challenge(a, b)).status).toBe(409);
+    expect((await challenge(b, a)).status).toBe(409);
+  });
+
+  it('can be declined or cancelled, by the right player only', async () => {
+    const [a, b, c] = [await user(), await user(), await user()];
+    const one = (await challenge(a, b)).body.data.id;
+    expect((await act(one, c, 'decline')).status).toBe(404);
+    expect((await act(one, a, 'decline')).status).toBe(404);
+    expect((await act(one, b, 'decline')).status).toBe(200);
+    expect((await act(one, b, 'accept')).status).toBe(409);
+    const two = (await challenge(a, b)).body.data.id;
+    expect((await act(two, b, 'cancel')).status).toBe(404);
+    expect((await act(two, a, 'cancel')).status).toBe(200);
+    expect((await list(a)).map((x: { status: string }) => x.status)).toEqual(['cancelled', 'declined']);
   });
 });

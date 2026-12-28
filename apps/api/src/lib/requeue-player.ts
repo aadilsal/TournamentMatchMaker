@@ -35,6 +35,7 @@ export async function hasActiveMatch(pool: Pool, userId: string): Promise<boolea
     `SELECT id FROM matches
      WHERE (player1_id = $1 OR player2_id = $1)
        AND status IN ('pending_confirmation', 'confirmed', 'in_progress')
+       AND phase IS DISTINCT FROM 'challenge'
      LIMIT 1`,
     [userId]
   );

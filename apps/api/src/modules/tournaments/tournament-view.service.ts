@@ -1,6 +1,8 @@
 import type { Pool } from 'pg';
 import {
   INNINGS_HEARTBEAT_TIMEOUT_MS,
+  LATEST_BALL_ORDER_SQL,
+  legalBallsAfter,
   oversText,
   battingLeaderboards,
   battingTotals,
@@ -100,15 +102,15 @@ export class TournamentViewService {
     const lastBalls = batting.length
       ? (
           await this.pool.query(
-            `SELECT DISTINCT ON (match_id, user_id) match_id, user_id, seq, total_runs, wickets_lost
-             FROM innings_balls WHERE match_id = ANY($1) ORDER BY match_id, user_id, seq DESC`,
+            `SELECT DISTINCT ON (match_id, user_id) match_id, user_id, seq, extra_no, total_runs, wickets_lost
+             FROM innings_balls WHERE match_id = ANY($1) ORDER BY match_id, user_id, ${LATEST_BALL_ORDER_SQL}`,
             [batting.map((b) => b.match_id)]
           )
         ).rows
       : [];
     const liveOf = (matchId: string, userId: string, bat: boolean) => {
       const r = bat ? lastBalls.find((b) => b.match_id === matchId && b.user_id === userId) : undefined;
-      return r ? { runs: Number(r.total_runs), wickets: Number(r.wickets_lost), overs: oversText(Number(r.seq)) } : null;
+      return r ? { runs: Number(r.total_runs), wickets: Number(r.wickets_lost), overs: oversText(legalBallsAfter(Number(r.seq), Number(r.extra_no))) } : null;
     };
 
     let label = `Round ${roundNumber}`;

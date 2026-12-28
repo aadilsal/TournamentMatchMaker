@@ -1,3 +1,4 @@
+import type { InningsResume } from './live-score.js';
 export type UserRole = 'player' | 'venue_admin' | 'tournament_admin' | 'superadmin';
 
 export type SlotStatus = 'available' | 'full' | 'locked';
@@ -291,8 +292,10 @@ export interface MetaCurrentMatchResponse {
     myInningsStartedAt: string | null;
     /** When the opponent started batting first; null if they are not batting. Additive. */
     opponentBattingSince: string | null;
-    /** If the opponent stops sending heartbeats, their innings is abandoned at this time. Additive. */
+    /** If the opponent stops sending heartbeats, their innings is paused and this player may bat from this time. Additive. */
     turnFreesAt: string | null;
+    /** This player's own unfinished innings: call `/start` with `resume: true` and carry on. Additive. */
+    resume: InningsResume | null;
   } | null;
   /**
    * The player's most recently decided match, for a few minutes after it ends.
@@ -314,9 +317,11 @@ export interface MetaOpenMatchSummary {
   overs: number;
   ballsPerInnings: number;
   opponent: string;
+  /** A friendly match: play it with `/matches/current?matchId=`. Additive. */
+  isChallenge: boolean;
   /** `your_turn`: this player still has to bat; `waiting_for_opponent`: they have. */
   state: 'your_turn' | 'waiting_for_opponent';
-  /** ISO time the match must be played by; null outside a tournament round. */
+  /** ISO time the match must be played by, when it has one. */
   deadline: string | null;
 }
 
@@ -437,6 +442,13 @@ export interface BuybackCheckoutSession {
   clientSecret: string;
   buybackId: string;
   amountCents: number;
+}
+
+/** Polled after paying: `completed` means the player is back in. */
+export interface BuybackProgress {
+  id: string;
+  status: 'pending' | 'completed' | 'failed';
+  refunded: boolean;
 }
 
 export interface BuybackOption {

@@ -135,7 +135,7 @@ export class PlayersService {
              AND (m.result->>'winnerId')::uuid != u.id
              AND (m.player1_id = u.id OR m.player2_id = u.id)) AS losses,
            COUNT(*) FILTER (WHERE m.status = 'completed' AND (m.player1_id = u.id OR m.player2_id = u.id)) AS total
-         FROM matches m
+         FROM matches m WHERE m.phase IS DISTINCT FROM 'challenge'
        ) stats ON true
        WHERE LOWER(u.username) = LOWER($1)`,
       [username]
@@ -176,7 +176,7 @@ export class PlayersService {
 
     const result = await this.pool.query(
       `${MATCH_SELECT}
-       WHERE (m.player1_id = $1 OR m.player2_id = $1) AND m.status = 'completed'
+       WHERE (m.player1_id = $1 OR m.player2_id = $1) AND m.status = 'completed' AND m.phase IS DISTINCT FROM 'challenge'
        ORDER BY m.created_at DESC
        LIMIT $2`,
       [userId, limit]

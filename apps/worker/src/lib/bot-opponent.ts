@@ -22,7 +22,7 @@ type NotificationQueue = {
 };
 
 /**
- * Find or create this tournament's bot, and make it a real participant.
+ * Find or create this round's bot, and make it a real participant.
  *
  * The registration and participant rows are not optional bookkeeping: closing a
  * round reads the standings through `tournament_participants JOIN
@@ -37,8 +37,8 @@ export async function ensureTournamentBot(
   roundNumber: number
 ): Promise<string> {
   const existing = await client.query(
-    `SELECT id FROM users WHERE bot_tournament_id = $1`,
-    [tournamentId]
+    `SELECT id FROM users WHERE is_bot AND LOWER(email) = LOWER($1)`,
+    [botEmailFor(tournamentId, roundNumber)]
   );
 
   let botId: string | undefined = existing.rows[0]?.id;
@@ -49,14 +49,14 @@ export async function ensureTournamentBot(
     // no opponent at all.
     const taken = await client.query(`SELECT username FROM users`);
     const username = pickBotUsername(
-      new Set(taken.rows.map((r) => r.username as string))
+      new Set(taken.rows.map((r) => (r.username as string).toLowerCase()))
     );
 
     const created = await client.query(
       `INSERT INTO users (email, password_hash, username, is_bot, bot_tournament_id, has_vr_headset, skill_tier)
        VALUES ($1, $2, $3, TRUE, $4, TRUE, 3)
        RETURNING id`,
-      [botEmailFor(tournamentId), BOT_PASSWORD_HASH, username, tournamentId]
+      [botEmailFor(tournamentId, roundNumber), BOT_PASSWORD_HASH, username, tournamentId]
     );
     botId = created.rows[0].id as string;
     console.log(`Created bot ${username} (${botId}) for tournament ${tournamentId}`);
@@ -165,7 +165,7 @@ export async function pairLeftoversWithBot(
       // them two live matches at once.
       const busy = await client.query(
         `SELECT 1 FROM matches
-         WHERE status IN ('pending_confirmation', 'confirmed', 'in_progress')
+         WHERE status IN ('pending_confirmation', 'confirmed', 'in_progress') AND phase IS DISTINCT FROM 'challenge'
            AND (player1_id = $1 OR player2_id = $1)
          LIMIT 1`,
         [userId]

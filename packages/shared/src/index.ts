@@ -35,4 +35,5 @@ export * from './overs.js';
 export * from './batting-stats.js';
 export * from './tournament-view.js';
 export * from './live-score.js';
+export * from './challenge.js';
 export * from './achievements.js';

@@ -143,21 +143,19 @@ export function generateBotInnings(context: BotInningsContext = {}, random: Rand
   return botTargetScore(context.recentScores ?? [], random, context.overs ?? 1);
 }
 
-/**
- * Usernames a bot can take.
- *
- * Ordinary handles, in the style players pick themselves — nothing that hints
- * at what they are. One is claimed per tournament and never reused while it is
- * held, so a player never meets the same name twice.
- */
-const BOT_USERNAME_POOL: readonly string[] = [
-  'ravi_mehta', 'jordan_blake', 'sam_okafor', 'liam_whitfield', 'noah_bergman',
-  'aryan_kapoor', 'chris_donnelly', 'tom_ashworth', 'zane_carter', 'omar_haddad',
-  'dev_narang', 'jake_hollis', 'ethan_marsh', 'kabir_sethi', 'luca_ferretti',
-  'max_thornton', 'arjun_bedi', 'callum_reeves', 'nate_sullivan', 'rohit_vaswani',
-  'felix_moreau', 'adam_kowalski', 'ryan_delgado', 'vikram_anand', 'jonas_lindqvist',
-  'harry_prescott', 'imran_qureshi', 'oscar_bennett', 'nikhil_rao', 'theo_vandermeer',
+const BOT_FIRST_NAMES = [
+  'ravi', 'jordan', 'sam', 'liam', 'noah', 'aryan', 'chris', 'tom', 'zane', 'omar',
+  'dev', 'jake', 'ethan', 'kabir', 'luca', 'max', 'arjun', 'callum', 'nate', 'rohit',
+  'felix', 'adam', 'ryan', 'vikram', 'jonas', 'harry', 'imran', 'oscar', 'nikhil', 'theo',
 ];
+const BOT_LAST_NAMES = [
+  'mehta', 'blake', 'okafor', 'whitfield', 'bergman', 'kapoor', 'donnelly', 'ashworth', 'carter', 'haddad',
+  'narang', 'hollis', 'marsh', 'sethi', 'ferretti', 'thornton', 'bedi', 'reeves', 'sullivan', 'vaswani',
+  'moreau', 'kowalski', 'delgado', 'anand', 'lindqvist', 'prescott', 'qureshi', 'bennett', 'rao', 'vandermeer',
+];
+
+/** 900 ordinary handles; each bot match claims its own. */
+const BOT_USERNAME_POOL: readonly string[] = BOT_FIRST_NAMES.flatMap((f) => BOT_LAST_NAMES.map((l) => `${f}_${l}`));
 
 /**
  * Pick a username for a new bot, avoiding everything already taken.
@@ -189,6 +187,7 @@ export function pickBotUsername(
 /** Bots are not accounts — nothing may ever authenticate as one. */
 export const BOT_PASSWORD_HASH = '!bot-no-login';
 
-export function botEmailFor(tournamentId: string): string {
-  return `bot+${tournamentId}@bots.invalid`;
+/** One address per bot match, so each round's bot is its own account. */
+export function botEmailFor(tournamentId: string, roundNumber: number): string {
+  return `bot+${tournamentId}-r${roundNumber}@bots.invalid`;
 }

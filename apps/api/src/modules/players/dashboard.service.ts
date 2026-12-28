@@ -41,7 +41,7 @@ export class DashboardService {
       this.pool.query(
         `SELECT mi.score, mi.fours, mi.sixes, mi.wickets_lost, COALESCE(t.overs, 1) AS overs
          FROM match_innings mi JOIN matches m ON m.id = mi.match_id LEFT JOIN tournaments t ON t.id = m.tournament_id
-         WHERE mi.user_id = $1 AND mi.source <> 'bot'`,
+         WHERE mi.user_id = $1 AND mi.source <> 'bot' AND m.phase IS DISTINCT FROM 'challenge'`,
         [userId]
       ),
       this.pool.query(
@@ -53,6 +53,7 @@ export class DashboardService {
          JOIN users opp ON opp.id = CASE WHEN m.player1_id = $1 THEN m.player2_id ELSE m.player1_id END
          LEFT JOIN tournaments t ON t.id = m.tournament_id
          WHERE (m.player1_id = $1 OR m.player2_id = $1) AND m.status = 'completed' AND m.result->>'winnerId' IS NOT NULL
+           AND m.phase IS DISTINCT FROM 'challenge'
          ORDER BY m.updated_at DESC`,
         [userId]
       ),
@@ -161,7 +162,7 @@ export class DashboardService {
          JOIN matches m ON m.id = mi.match_id
          JOIN users opp ON opp.id = CASE WHEN m.player1_id = $1 THEN m.player2_id ELSE m.player1_id END
          LEFT JOIN tournaments t ON t.id = m.tournament_id
-         WHERE mi.user_id = $1
+         WHERE mi.user_id = $1 AND m.phase IS DISTINCT FROM 'challenge'
          ORDER BY mi.played_at DESC LIMIT $2`,
         [userId, PROFILE_MATCHES]
       ),
@@ -214,14 +215,16 @@ export class DashboardService {
         `SELECT mi.user_id, u.username, mi.score, mi.fours, mi.sixes, mi.wickets_lost, COALESCE(t.overs, 1) AS overs
          FROM match_innings mi JOIN users u ON u.id = mi.user_id
          JOIN matches m ON m.id = mi.match_id LEFT JOIN tournaments t ON t.id = m.tournament_id
-         WHERE NOT u.is_bot AND mi.source <> 'bot'`
+         WHERE NOT u.is_bot AND mi.source <> 'bot' AND m.phase IS DISTINCT FROM 'challenge'`
       ),
       this.pool.query(
         `SELECT u.id, u.username, u.rating_points,
-                (SELECT COUNT(*)::int FROM match_innings mi WHERE mi.user_id = u.id) AS innings
+                (SELECT COUNT(*)::int FROM match_innings mi JOIN matches m ON m.id = mi.match_id
+                 WHERE mi.user_id = u.id AND m.phase IS DISTINCT FROM 'challenge') AS innings
          FROM users u
          WHERE NOT u.is_bot AND u.role = 'player' AND u.suspended_at IS NULL
-           AND EXISTS (SELECT 1 FROM match_innings mi WHERE mi.user_id = u.id)
+           AND EXISTS (SELECT 1 FROM match_innings mi JOIN matches m ON m.id = mi.match_id
+                       WHERE mi.user_id = u.id AND m.phase IS DISTINCT FROM 'challenge')
          ORDER BY u.rating_points DESC, u.username ASC LIMIT $1`,
         [BOARD_SIZE]
       ),

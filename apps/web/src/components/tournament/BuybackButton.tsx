@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { loadStripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
-import type { BuybackCheckoutSession, Tournament } from '@vr-tournament/shared';
-import { apiPost } from '@/lib/api';
+import type { BuybackCheckoutSession, BuybackProgress, Tournament } from '@vr-tournament/shared';
+import { apiGet, apiPost } from '@/lib/api';
 import { getUserErrorMessage } from '@/lib/user-messages';
 import { LIVE_QUERY_KEYS } from '@/lib/query-keys';
 import { Button } from '@/components/ui/button';
@@ -31,7 +31,6 @@ function BuybackPaymentForm({
 }) {
   const stripe = useStripe();
   const elements = useElements();
-  const queryClient = useQueryClient();
   const [error, setError] = useState('');
   const [paying, setPaying] = useState(false);
 
@@ -41,6 +40,7 @@ function BuybackPaymentForm({
     setError('');
     const { error: submitError } = await stripe.confirmPayment({
       elements,
+      confirmParams: { return_url: window.location.href },
       redirect: 'if_required',
     });
     setPaying(false);
@@ -48,10 +48,6 @@ function BuybackPaymentForm({
       setError(submitError.message ?? 'Payment failed');
       return;
     }
-    queryClient.invalidateQueries({ queryKey: ['tournament-participant'] });
-    queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.matchmakingStatus });
-    queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.matches });
-    queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.buybackOptions });
     onSuccess();
   };
 
@@ -72,14 +68,54 @@ function BuybackPaymentForm({
   );
 }
 
+/** After paying: waits for the server to put the player back in, and says what happened. */
+function BuybackConfirmation({ tournamentId, buybackId, onConfirmed }: { tournamentId: string; buybackId: string; onConfirmed: () => void }) {
+  const queryClient = useQueryClient();
+  const [waited, setWaited] = useState(false);
+  const progress = useQuery({
+    queryKey: ['buyback-progress', buybackId],
+    queryFn: () => apiGet<BuybackProgress>(`/tournaments/${tournamentId}/buyback/${buybackId}`),
+    refetchInterval: (q) => (q.state.data?.status === 'completed' || q.state.data?.refunded ? false : waited ? 15_000 : 2_000),
+  });
+  const done = progress.data?.status === 'completed';
+  const refunded = !!progress.data?.refunded;
+
+  useEffect(() => {
+    const t = setTimeout(() => setWaited(true), 30_000);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    if (!done || refunded) return;
+    void queryClient.invalidateQueries({ queryKey: ['tournament-participant'] });
+    void queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.matchmakingStatus });
+    void queryClient.invalidateQueries({ queryKey: LIVE_QUERY_KEYS.matches });
+    onConfirmed();
+    // onConfirmed is a new function each render; the confirmation happens once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [done, refunded]);
+
+  return (
+    <p role="status" className="flex items-start gap-2 rounded-lg border border-[var(--color-primary)]/30 bg-[var(--color-primary)]/5 p-3 text-sm">
+      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-primary)]" aria-hidden />
+      {refunded
+        ? 'The round closed before your payment arrived, so you were not put back in. Your money is being refunded.'
+        : done
+          ? 'You’re back in! Your next opponent is drawn when round 2 starts.'
+          : waited
+            ? 'Payment received. Confirming your place is taking longer than usual. You don’t need to pay again.'
+            : 'Payment received, confirming your place…'}
+    </p>
+  );
+}
+
 export function BuybackButton({ tournamentId, tournament, matchId, onSuccess }: BuybackButtonProps) {
-  const [clientSecret, setClientSecret] = useState<string | null>(null);
+  const [session, setSession] = useState<BuybackCheckoutSession | null>(null);
   const [paid, setPaid] = useState(false);
 
   const checkout = useMutation({
     mutationFn: () =>
       apiPost<BuybackCheckoutSession>(`/tournaments/${tournamentId}/buyback/checkout`, matchId ? { matchId } : {}),
-    onSuccess: (data) => setClientSecret(data.clientSecret),
+    onSuccess: setSession,
   });
 
   const price = formatMoneyCents(tournament.buybackPriceCents);
@@ -92,25 +128,16 @@ export function BuybackButton({ tournamentId, tournament, matchId, onSuccess }: 
     );
   }
 
-  if (paid) {
-    return (
-      <p role="status" className="flex items-start gap-2 rounded-lg border border-[var(--color-primary)]/30 bg-[var(--color-primary)]/5 p-3 text-sm">
-        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-primary)]" />
-        Payment received — you&rsquo;re back in. Your next match will appear on My Matches.
-      </p>
-    );
+  if (paid && session) {
+    return <BuybackConfirmation tournamentId={tournamentId} buybackId={session.buybackId} onConfirmed={() => onSuccess?.()} />;
   }
 
-  if (clientSecret) {
+  if (session) {
     return (
-      <Elements stripe={stripePromise} options={{ clientSecret }}>
+      <Elements stripe={stripePromise} options={{ clientSecret: session.clientSecret }}>
         <BuybackPaymentForm
-          onSuccess={() => {
-            setPaid(true);
-            setClientSecret(null);
-            onSuccess?.();
-          }}
-          onCancel={() => setClientSecret(null)}
+          onSuccess={() => setPaid(true)}
+          onCancel={() => setSession(null)}
         />
       </Elements>
     );

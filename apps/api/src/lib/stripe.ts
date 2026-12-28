@@ -10,9 +10,9 @@ let stripeClient: import('stripe').default | null = null;
 export function isStripeConfigured(env: Env): boolean {
   return (
     !!env.STRIPE_SECRET_KEY &&
-    !env.STRIPE_SECRET_KEY.includes('sample') &&
     !!env.STRIPE_WEBHOOK_SECRET &&
-    !env.STRIPE_WEBHOOK_SECRET.includes('sample')
+    // Placeholders from the example env files, e.g. sk_live_your_key.
+    ![env.STRIPE_SECRET_KEY, env.STRIPE_WEBHOOK_SECRET].some((key) => /sample|your_/i.test(key))
   );
 }
 
@@ -32,6 +32,19 @@ async function getStripe(env: Env) {
     stripeClient = new Stripe(env.STRIPE_SECRET_KEY);
   }
   return stripeClient;
+}
+
+/** Runs a Stripe call; its failures reach the player as "payments unavailable", never as a crash. */
+async function callStripe<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    const e = err as { type?: string; code?: string; requestId?: string };
+    if (!e.type?.startsWith('Stripe')) throw err;
+    // Stripe's own message can quote part of the key, so only its type and code are logged.
+    console.error(`[stripe] ${e.type} code=${e.code ?? 'none'} request=${e.requestId ?? 'none'}`);
+    throw new AppError('PAYMENTS_UNAVAILABLE', 'Payments are unavailable right now, so no new payment was taken. Please try again later.', 503);
+  }
 }
 
 async function findBuybackByPaymentIntent(pool: Pool, paymentIntentId: string) {
@@ -65,13 +78,19 @@ export async function createBuybackPaymentIntent(
 
   const existing = pending.rows[0];
   if (existing?.stripe_payment_intent_id) {
-    const intent = await stripe.paymentIntents.retrieve(existing.stripe_payment_intent_id);
+    const intent = await callStripe(() =>
+      stripe.paymentIntents.retrieve(existing.stripe_payment_intent_id).catch((err: { code?: string }) => {
+        // Made with another account's keys: it can never be paid here, so start again.
+        if (err.code === 'resource_missing') return null;
+        throw err;
+      })
+    );
 
     // The player already paid and we simply haven't seen the webhook yet.
     // Treating this as a failure used to mark the paid buyback `failed` and
     // open a second PaymentIntent — a double charge whose original payment the
     // webhook then ignored, because it refuses to fulfil a `failed` buyback.
-    if (intent.status === 'succeeded' || intent.status === 'processing') {
+    if (intent && (intent.status === 'succeeded' || intent.status === 'processing')) {
       throw new AppError(
         'CONFLICT',
         'Your payment is already going through — give it a moment before trying again',
@@ -80,7 +99,7 @@ export async function createBuybackPaymentIntent(
     }
 
     if (
-      intent.client_secret &&
+      intent?.client_secret &&
       (intent.status === 'requires_payment_method' ||
         intent.status === 'requires_confirmation' ||
         intent.status === 'requires_action')
@@ -130,7 +149,7 @@ export async function createBuybackPaymentIntent(
 
   let intent: import('stripe').Stripe.PaymentIntent;
   try {
-    intent = await stripe.paymentIntents.create(
+    intent = await callStripe(() => stripe.paymentIntents.create(
       {
         amount: params.amountCents,
         currency: 'usd',
@@ -142,7 +161,7 @@ export async function createBuybackPaymentIntent(
         automatic_payment_methods: { enabled: true },
       },
       { idempotencyKey: `buyback-intent:${buybackId}` }
-    );
+    ));
   } catch (err) {
     // A pending row without an intent would block every later checkout.
     await pool.query(`UPDATE buybacks SET status = 'failed' WHERE id = $1 AND status = 'pending'`, [
@@ -208,7 +227,7 @@ function checkoutInProgress() {
 
 export async function getPaymentIntentStatus(env: Env, paymentIntentId: string): Promise<string> {
   const stripe = await getStripe(env);
-  return (await stripe.paymentIntents.retrieve(paymentIntentId)).status;
+  return (await callStripe(() => stripe.paymentIntents.retrieve(paymentIntentId))).status;
 }
 
 /** One refund per buyback, however many times it is asked for. */

@@ -12,10 +12,13 @@ import { PlayerStatsView } from '@/components/profile/PlayerStatsView';
 import { BackButton } from '@/components/ui/back-button';
 import type { PlayerAchievements } from '@vr-tournament/shared';
 import { AchievementsView } from '@/components/achievements/AchievementsView';
+import { ChallengeButton } from '@/components/challenges/ChallengesPanel';
+import { useAuthUser } from '@/hooks/useAuthUser';
 import { TitleByName } from '@/components/achievements/BadgeArt';
 
 export function PublicProfilePage() {
   const { username } = useParams<{ username: string }>();
+  const me = useAuthUser().user;
 
   const achievements = useQuery({
     queryKey: ['achievements', 'player', username],
@@ -91,6 +94,7 @@ export function PublicProfilePage() {
               Playing since {formatDate(profile.createdAt)}
             </span>
           </div>
+          {me?.role === 'player' && me.username !== profile.username && <ChallengeButton username={profile.username} />}
         </div>
       </div>
 

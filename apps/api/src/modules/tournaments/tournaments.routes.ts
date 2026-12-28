@@ -213,6 +213,14 @@ export function createTournamentsRouter(pool: Pool, redis: RedisClient, env: Env
     }
   );
 
+  router.get('/:id/buyback/:buybackId', authenticate(env), async (req, res, next) => {
+    try {
+      sendSuccess(res, await service.getBuybackStatus(req.params.id as string, req.user!.sub, req.params.buybackId as string));
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.delete('/:id/register', authenticate(env), async (req, res, next) => {
     try {
       const registration = await service.withdraw(req.params.id as string, req.user!.sub);

@@ -22,15 +22,15 @@ export async function achievementStats(pool: Pool, userId: string): Promise<Achi
        FROM matches m
        LEFT JOIN match_innings mine ON mine.match_id = m.id AND mine.user_id = $1
        LEFT JOIN match_innings theirs ON theirs.match_id = m.id AND theirs.user_id <> $1
-       WHERE m.status = 'completed' AND m.result->>'winnerId' IS NOT NULL
+       WHERE m.status = 'completed' AND m.result->>'winnerId' IS NOT NULL AND m.phase IS DISTINCT FROM 'challenge'
          AND (m.player1_id = $1 OR m.player2_id = $1)
        ORDER BY m.updated_at`,
       [userId]
     ),
     pool.query(
-      `SELECT COALESCE(SUM(score), 0)::int AS runs, COALESCE(SUM(fours), 0)::int AS fours, COALESCE(SUM(sixes), 0)::int AS sixes,
-              COALESCE(MAX(score), 0)::int AS best, COALESCE(MAX(sixes), 0)::int AS max_sixes
-       FROM match_innings WHERE user_id = $1`,
+      `SELECT COALESCE(SUM(mi.score), 0)::int AS runs, COALESCE(SUM(mi.fours), 0)::int AS fours, COALESCE(SUM(mi.sixes), 0)::int AS sixes,
+              COALESCE(MAX(mi.score), 0)::int AS best, COALESCE(MAX(mi.sixes), 0)::int AS max_sixes
+       FROM match_innings mi JOIN matches m ON m.id = mi.match_id WHERE mi.user_id = $1 AND m.phase IS DISTINCT FROM 'challenge'`,
       [userId]
     ),
     pool.query(

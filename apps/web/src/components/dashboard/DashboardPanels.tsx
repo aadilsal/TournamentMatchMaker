@@ -10,33 +10,90 @@ import { buttonVariants } from '@/components/ui/button';
 import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-/** The one thing to do now: the first match where it is this player's turn. */
+/** The tournament that matters most now: your turn, then a match in play, then the next start. */
+function focusOf(tournaments: PlayerCardTournament[]): PlayerCardTournament | undefined {
+  const open = tournaments.filter((t) => t.status !== 'finished' && t.myStatus !== 'knocked_out');
+  const myTurn = open.filter((t) => t.match?.state === 'your_turn');
+  return (
+    myTurn.find((t) => !t.match?.opponentBattingSince) ??
+    myTurn[0] ??
+    open.find((t) => t.status === 'live') ??
+    open.sort((a, b) => a.startDate.localeCompare(b.startDate))[0]
+  );
+}
+
+/** What matters at first glance: where you stand, against whom, the target and the time left. */
 export function NextUp({ tournaments }: { tournaments: PlayerCardTournament[] }) {
-  const t = tournaments.find((x) => x.match?.state === 'your_turn');
-  if (!t?.match) return null;
+  const t = focusOf(tournaments);
+  if (!t) return null;
   const m = t.match;
-  const chasing = m.opponentScore >= 0;
-  if (m.opponentBattingSince) return <OpponentBatting t={t} />;
+  if (m?.state === 'your_turn' && m.opponentBattingSince) return <OpponentBatting t={t} />;
+  const myTurn = m?.state === 'your_turn';
+  const chasing = !!m && m.opponentScore >= 0;
+  const closes = t.round?.closesAt ? timeLeft(t.round.closesAt) : null;
+
+  let kicker = 'You’re in';
+  let title = t.name;
+  if (myTurn && m.battingNow) {
+    kicker = 'Batting now';
+    title = chasing ? `Chasing ${m.opponentScore + 1} to beat ${m.opponent}` : `Setting a target for ${m.opponent}`;
+  } else if (myTurn && m.resume) {
+    kicker = 'Innings paused';
+    title = `Resume at ${m.resume.totalRuns}/${m.resume.wicketsLost}`;
+  } else if (myTurn) {
+    kicker = 'Your turn';
+    title = chasing ? `Chase ${m.opponentScore + 1} to beat ${m.opponent}` : `Bat first vs ${m.opponent}`;
+  } else if (m?.state === 'waiting_for_opponent') {
+    kicker = 'Waiting for your opponent';
+    title = `${m.opponent} needs ${m.myScore + 1} to win`;
+  } else if (t.myStatus === 'through') {
+    kicker = 'Through to the next round';
+    title = 'You won! Next opponent soon';
+  } else if (t.status === 'live') {
+    kicker = 'Live';
+  } else {
+    title = `Starts in ${timeLeft(t.startDate)}`;
+  }
+
+  const facts: Array<[string, string]> = [];
+  if (m && m.state !== 'decided') facts.push(['Opponent', m.opponent]);
+  if (myTurn && chasing) facts.push(['Target', `${m.opponentScore + 1} runs`]);
+  if (m?.state === 'waiting_for_opponent') facts.push(['Your score', String(m.myScore)]);
+  if (myTurn && m.resume) facts.push(['Balls left', String(Math.max(0, t.ballsPerInnings - m.resume.legalBalls))]);
+  if (t.status === 'upcoming') facts.push(['Starts', formatDateTime(t.startDate)]);
+  else if (closes) facts.push([t.myStatus === 'through' ? 'Next draw in' : 'Time left', closes]);
+  facts.push(['Format', oversLabel(t.overs)]);
+
   return (
     <section
       aria-label="Next up"
-      className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--color-primary)]/40 bg-gradient-to-r from-[var(--color-primary)]/20 to-[var(--color-card)] p-5"
+      className={cn(
+        'space-y-4 rounded-2xl border p-5',
+        myTurn ? 'border-[var(--color-primary)]/40 bg-gradient-to-r from-[var(--color-primary)]/20 to-[var(--color-card)]' : 'border-[var(--color-border)] bg-[var(--color-card)]'
+      )}
     >
       <div className="flex items-center gap-4">
         <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] text-white">
-          {chasing ? <Target className="h-6 w-6" aria-hidden /> : <Swords className="h-6 w-6" aria-hidden />}
+          {chasing ? <Target className="h-6 w-6" aria-hidden /> : m ? <Swords className="h-6 w-6" aria-hidden /> : <Trophy className="h-6 w-6" aria-hidden />}
         </span>
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-primary)]">Your turn · {t.name}</p>
-          <p className="text-xl font-extrabold">
-            {chasing ? `Chase ${m.opponentScore + 1} to beat ${m.opponent}` : `Bat first vs ${m.opponent}`}
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-primary)]">
+            {kicker}
+            {title === t.name ? '' : ` · ${t.name}`}
+            {t.status === 'live' && t.round ? ` · ${t.round.label}` : ''}
           </p>
-          <p className="text-sm text-[var(--color-muted-foreground)]">
-            {oversLabel(t.overs)}
-            {t.round?.closesAt ? ` · round closes in ${timeLeft(t.round.closesAt)}` : ''} · play in the Quest app
-          </p>
+          <p className="text-2xl font-extrabold leading-tight">{title}</p>
+          {myTurn && !m.battingNow && <p className="text-sm text-[var(--color-muted-foreground)]">{m.resume ? 'Open the Quest app to carry on from your last ball' : 'Play in the Quest app'}</p>}
         </div>
       </div>
+      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]">
+        {facts.map(([label, value]) => (
+          <div key={label} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)]/40 px-3 py-2">
+            <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted-foreground)]">{label}</dt>
+            <dd className="truncate font-bold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
     </section>
   );
 }
@@ -69,7 +126,7 @@ function OpponentBatting({ t }: { t: PlayerCardTournament }) {
           </p>
           <p className="text-sm text-[var(--color-muted-foreground)]">
             You'll chase their score once they finish. We'll alert you when it's your turn.
-            {m.turnFreesAt ? ` If they drop out, their innings counts as 0 at ${clockTime(m.turnFreesAt)}.` : ''}
+            {m.turnFreesAt ? ` If they drop out, you can bat from ${clockTime(m.turnFreesAt)}.` : ''}
           </p>
         </div>
       </div>
@@ -100,7 +157,7 @@ function Stat({ label, value, hint, icon: Icon }: { label: string; value: string
 /** Career numbers across every tournament. */
 export function StatStrip({ stats: s }: { stats: PlayerDashboard['stats'] }) {
   return (
-    <section aria-label="Your stats" className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+    <section aria-label="Your stats" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
       <Stat icon={Swords} label="Matches" value={String(s.matches)} hint={`${s.wins}W · ${s.losses}L`} />
       <Stat icon={TrendingUp} label="Win rate" value={s.winRate != null ? `${s.winRate}%` : '—'} />
       <Stat icon={Target} label="Runs" value={String(s.runs)} hint={`${s.innings} innings`} />
