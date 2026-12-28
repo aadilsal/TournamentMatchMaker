@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs } from '@/components/ui/tabs';
 import { DrawRoundsView } from '@/components/tournament/DrawRoundsView';
+import { ChampionPanel } from '@/components/tournament/ChampionPanel';
 import { cn } from '@/lib/utils';
 import { buttonVariants } from '@/components/ui/button';
 import { useTournamentLive } from '@/hooks/useLiveScores';
@@ -36,10 +37,11 @@ export function DrawTournamentTabs({ tournament }: { tournament: Tournament }) {
 
   return (
     <div className="space-y-5">
+      {tournament.status === 'completed' && <ChampionPanel tournamentId={id} players={players.data} />}
       <Tabs tabs={tabs} active={tab} onChange={(t) => setTab(t as TabId)} />
       {tab === 'overview' && <Overview tournament={tournament} players={players.data} live={live.data} stats={stats.data} />}
       {tab === 'live' && <LiveRound live={live.data} loading={live.isLoading} />}
-      {tab === 'fixtures' && <DrawRoundsView tournamentId={id} />}
+      {tab === 'fixtures' && <DrawRoundsView tournamentId={id} buybacks={tournament.buybackPriceCents >= 50} />}
       {tab === 'players' && <PlayersList players={players.data} loading={players.isLoading} />}
       {tab === 'stats' && <StatsPanel stats={stats.data} loading={stats.isLoading} />}
     </div>
@@ -52,7 +54,7 @@ function Tile({ label, value, hint, icon: Icon }: { label: string; value: string
       <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--color-muted-foreground)]">
         <Icon className="h-3.5 w-3.5" aria-hidden /> {label}
       </p>
-      <p className="mt-1.5 text-2xl font-bold tabular-nums">{value}</p>
+      <p className="mt-1.5 text-xl font-bold tabular-nums [overflow-wrap:anywhere] sm:text-2xl">{value}</p>
       {hint && <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">{hint}</p>}
     </div>
   );

@@ -5,6 +5,7 @@ import {
   metaPlayerCardQuerySchema,
   metaSoloTargetSchema,
   metaInningsActionSchema,
+  metaStartInningsSchema,
   metaBallsSchema,
   metaSubmitScoreSchema,
   metaVerifyLinkCodeSchema,
@@ -67,8 +68,8 @@ export function createMetaIntegrationRouter(pool: Pool, redis: RedisClient, env:
     validate(metaCurrentMatchQuerySchema, 'query'),
     async (req, res, next) => {
       try {
-        const { userId, tournamentId, explicitStart } = req.query as { userId: string; tournamentId?: string; explicitStart?: string };
-        const data = await service.getCurrentMatch(userId, tournamentId ?? null, explicitStart === 'true');
+        const { userId, tournamentId, explicitStart, matchId } = req.query as { userId: string; tournamentId?: string; explicitStart?: string; matchId?: string };
+        const data = await service.getCurrentMatch(userId, tournamentId ?? null, explicitStart === 'true', matchId ?? null);
         sendSuccess(res, data);
       } catch (err) {
         next(err);
@@ -117,10 +118,10 @@ export function createMetaIntegrationRouter(pool: Pool, redis: RedisClient, env:
     '/matches/:id/start',
     metaPollRateLimit(env),
     validate(metaMatchIdParamSchema, 'params'),
-    validate(metaInningsActionSchema),
+    validate(metaStartInningsSchema),
     async (req, res, next) => {
       try {
-        sendSuccess(res, await service.startInnings(req.params.id as string, req.body.userId));
+        sendSuccess(res, await service.startInnings(req.params.id as string, req.body.userId, req.body.resume));
       } catch (err) {
         next(err);
       }

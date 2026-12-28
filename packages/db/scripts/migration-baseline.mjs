@@ -60,6 +60,9 @@ const MIGRATION_MARKERS = {
   '1738000000025_innings-balls': { table: 'innings_balls' },
   '1738000000026_achievements': { table: 'user_achievements' },
   '1738000000027_user-province': { column: { table: 'users', name: 'province' } },
+  '1738000000028_bot-per-match': { index: 'idx_users_bot_tournament_all' },
+  '1738000000029_wides-and-bowler': { column: { table: 'innings_balls', name: 'speed_kph' } },
+  '1738000000030_challenges': { table: 'challenges' },
 };
 
 async function tableExists(client, table) {

@@ -327,7 +327,7 @@ async function pairInQueue(
     const busy = await client.query(
       `SELECT DISTINCT unnest(ARRAY[player1_id, player2_id]) AS user_id
        FROM matches
-       WHERE status IN ('pending_confirmation', 'confirmed', 'in_progress')
+       WHERE status IN ('pending_confirmation', 'confirmed', 'in_progress') AND phase IS DISTINCT FROM 'challenge'
          AND (player1_id = ANY($1) OR player2_id = ANY($1))`,
       [[candidate.userId, partner.userId]]
     );

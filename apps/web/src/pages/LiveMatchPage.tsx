@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'motion/react';
 import { Share2, Volume2, VolumeX } from 'lucide-react';
-import { commentaryFor, oversLabel, type LiveBall, type LiveBallEvent, type LiveInnings, type LiveMatchView } from '@vr-tournament/shared';
+import { bowlingText, commentaryFor, legalBallsAfter, oversLabel, type LiveBall, type LiveBallEvent, type LiveInnings, type LiveMatchView } from '@vr-tournament/shared';
 import { apiGet } from '@/lib/api';
 import { useLiveWatch } from '@/hooks/useLiveWatch';
 import { isLiveSoundOn, playLiveSound, setLiveSoundOn } from '@/lib/live-sound';
@@ -48,6 +48,9 @@ export function LiveMatchPage() {
       setBurst({ id: n, kind: 'wicket' });
       setShake(n);
       playLiveSound('wicket');
+    } else if (e.ball.extra) {
+      setPop({ id: n, runs: e.ball.runs });
+      playLiveSound('runs');
     } else if (e.ball.runs === 6) {
       setBurst({ id: n, kind: 'six' });
       playLiveSound('six');
@@ -87,7 +90,6 @@ export function LiveMatchPage() {
   if (error || !data) return <QueryError error={error} resource="match" onRetry={() => refetch()} />;
 
   const batting = data.innings.find((s) => s.state === 'batting') ?? [...data.innings].reverse().find((s) => s.balls.length > 0);
-  const feed = data.innings.flatMap((s) => s.balls.map((b) => ({ b, who: s.username }))).sort((a, b) => b.b.at.localeCompare(a.b.at));
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
@@ -143,34 +145,58 @@ export function LiveMatchPage() {
 
       {data.innings.some((s) => s.balls.length > 0) && <OverByOver innings={data.innings} ballsPerInnings={data.ballsPerInnings} />}
 
-      <section className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-5">
-        <h2 className="mb-3 text-sm font-semibold">Ball by ball</h2>
-        {feed.length === 0 ? (
-          <p className="text-sm text-[var(--color-muted-foreground)]">
-            {data.status === 'upcoming' ? 'The first ball will appear here the moment it is bowled.' : 'Ball-by-ball updates were not sent for this match.'}
-          </p>
-        ) : (
-          <ol className="space-y-1.5">
-            <AnimatePresence initial={false}>
-              {feed.slice(0, 60).map(({ b, who }) => (
-                <motion.li
-                  key={`${who}-${b.seq}`}
-                  layout
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className={cn(
-                    'flex items-center gap-3 rounded-lg px-3 py-2 text-sm',
-                    b.wicket ? 'bg-red-500/10' : b.runs === 6 ? 'bg-fuchsia-500/10' : b.runs === 4 ? 'bg-sky-500/10' : ''
-                  )}
-                >
-                  <BallChip b={b} />
-                  <span>{commentaryFor(b, who)}</span>
-                </motion.li>
-              ))}
-            </AnimatePresence>
-          </ol>
-        )}
+      <section aria-label="Ball by ball" className="space-y-3">
+        <h2 className="text-sm font-semibold">Ball by ball</h2>
+        <div className="grid items-start gap-4 md:grid-cols-2">
+          {data.innings.map((s, i) => (
+            <InningsDeck key={s.userId} s={s} number={i + 1} status={data.status} />
+          ))}
+        </div>
       </section>
+    </div>
+  );
+}
+
+/** One innings' deliveries, latest first, kept apart from the other innings. */
+function InningsDeck({ s, number, status }: { s: LiveInnings; number: number; status: LiveMatchView['status'] }) {
+  return (
+    <div className={cn('rounded-2xl border bg-[var(--color-card)] p-4', s.state === 'batting' ? 'border-red-500/40 max-md:order-first' : 'border-[var(--color-border)]')}>
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h3 className="min-w-0 truncate font-semibold">{s.username}</h3>
+        <span className="shrink-0 text-xs text-[var(--color-muted-foreground)]">{number === 1 ? '1st' : '2nd'} innings</span>
+      </div>
+      {s.balls.length === 0 ? (
+        <p className="text-sm text-[var(--color-muted-foreground)]">
+          {s.state === 'done'
+            ? 'Ball-by-ball updates were not sent for this innings.'
+            : status === 'finished'
+              ? 'Did not bat.'
+              : 'Their first ball will appear here the moment it is bowled.'}
+        </p>
+      ) : (
+        <ol className="max-h-[28rem] space-y-1.5 overflow-y-auto" tabIndex={0} aria-label={`${s.username}, ball by ball`}>
+          <AnimatePresence initial={false}>
+            {[...s.balls].reverse().map((b) => (
+              <motion.li
+                key={`${b.seq}-${b.extraNo}`}
+                layout
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                className={cn(
+                  'flex items-center gap-3 rounded-lg px-2 py-2 text-sm',
+                  b.wicket ? 'bg-red-500/10' : b.extra ? 'bg-amber-500/10' : b.runs === 6 ? 'bg-fuchsia-500/10' : b.runs === 4 ? 'bg-sky-500/10' : ''
+                )}
+              >
+                <BallChip b={b} />
+                <span className="min-w-0">
+                  {commentaryFor(b, s.username)}
+                  {bowlingText(b) && <span className="block text-xs text-[var(--color-muted-foreground)]">{bowlingText(b)}</span>}
+                </span>
+              </motion.li>
+            ))}
+          </AnimatePresence>
+        </ol>
+      )}
     </div>
   );
 }
@@ -202,6 +228,8 @@ function InningsRow({ s, ballsPerInnings, won, pop, finished }: { s: LiveInnings
           <p className="text-xs text-[var(--color-muted-foreground)]">
             {s.state === 'batting' ? (
               <span className="font-semibold text-red-400">● Batting now</span>
+            ) : s.state === 'paused' ? (
+              <span className="font-semibold text-amber-300">Paused · can carry on from the last ball</span>
             ) : s.state === 'done' ? (
               'Innings complete'
             ) : finished ? (
@@ -260,7 +288,7 @@ function OverByOver({ innings, ballsPerInnings }: { innings: LiveInnings[]; ball
                   <li key={o} className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--color-muted)]/30 px-3 py-2">
                     <span className="w-14 shrink-0 text-xs font-semibold text-[var(--color-muted-foreground)]">Over {o + 1}</span>
                     <span className="flex flex-1 flex-wrap gap-1.5">
-                      {balls.map((b) => <BallChip key={b.seq} b={b} />)}
+                      {balls.map((b) => <BallChip key={`${b.seq}-${b.extraNo}`} b={b} />)}
                     </span>
                     <span className="shrink-0 text-sm font-semibold tabular-nums">{balls.reduce((t, b) => t + b.runs, 0)} runs</span>
                   </li>
@@ -276,37 +304,39 @@ function OverByOver({ innings, ballsPerInnings }: { innings: LiveInnings[]; ball
 
 function ThisOver({ balls }: { balls: LiveBall[] }) {
   const last = balls[balls.length - 1].seq;
+  const legal = legalBallsAfter(last, balls[balls.length - 1].extraNo);
   const overStart = Math.floor((last - 1) / 6) * 6;
   const over = balls.filter((b) => b.seq > overStart);
   return (
     <section className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)] p-5" aria-label="This over">
       <h2 className="mb-3 text-sm font-semibold">This over · over {overStart / 6 + 1}</h2>
       <div className="flex flex-wrap gap-2">
-        {Array.from({ length: 6 }, (_, i) => {
-          const b = over.find((x) => x.seq === overStart + i + 1);
-          return b ? (
-            <motion.span key={b.seq} initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: 'spring', stiffness: 500, damping: 20 }}>
-              <BallChip b={b} big />
-            </motion.span>
-          ) : (
-            <span key={`empty-${i}`} className="flex h-11 w-11 items-center justify-center rounded-full border border-dashed border-[var(--color-border)]" aria-hidden />
-          );
-        })}
+        {over.map((b) => (
+          <motion.span key={`${b.seq}-${b.extraNo}`} initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: 'spring', stiffness: 500, damping: 20 }}>
+            <BallChip b={b} big />
+          </motion.span>
+        ))}
+        {/* Balls still to bowl: a wide does not use one up. */}
+        {Array.from({ length: Math.max(0, overStart + 6 - legal) }, (_, i) => (
+          <span key={`empty-${i}`} className="flex h-11 w-11 items-center justify-center rounded-full border border-dashed border-[var(--color-border)]" aria-hidden />
+        ))}
       </div>
     </section>
   );
 }
 
 function BallChip({ b, big }: { b: LiveBall; big?: boolean }) {
-  const label = b.wicket ? 'W' : b.runs === 0 ? '•' : String(b.runs);
+  const label = b.wicket ? 'W' : b.extra ? `${b.runs > 1 ? b.runs : ''}Wd` : b.runs === 0 ? '•' : String(b.runs);
   return (
     <span
-      title={`Ball ${b.label}`}
+      title={[`Ball ${b.label}`, b.extra ? 'Wide' : null, bowlingText(b)].filter(Boolean).join(' · ')}
       className={cn(
         'flex shrink-0 items-center justify-center rounded-full font-bold tabular-nums',
         big ? 'h-11 w-11 text-base' : 'h-7 w-7 text-xs',
         b.wicket
           ? 'bg-red-500 text-white'
+          : b.extra
+            ? 'bg-amber-500/20 text-amber-300 border border-amber-400/50'
           : b.runs === 6
             ? 'bg-gradient-to-br from-amber-400 to-fuchsia-500 text-white'
             : b.runs === 4

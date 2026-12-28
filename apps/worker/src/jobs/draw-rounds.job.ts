@@ -5,6 +5,7 @@ import {
   DRAW_PHASE,
   STARTING_SOON_MS,
   drawLostNotice,
+  drawNextRound,
   drawRound,
   drawRoundLabel,
   drawWonNotice,
@@ -16,9 +17,12 @@ import {
   tournamentStartingSoonNotice,
   applyMatchResult,
   tierAfterResult,
+  generateBotInnings,
   type DrawPairing,
+  type DrawSurvivor,
   type PointsChange,
 } from '@vr-tournament/shared';
+import { expireChallenges } from '../lib/expire-challenges.js';
 import { ensureTournamentBot } from '../lib/bot-opponent.js';
 import { emitBroadcast, emitToUser } from '../lib/socket-bridge.js';
 
@@ -63,6 +67,8 @@ export async function processDrawRoundsJob(
 ): Promise<void> {
   const outbox = emptyOutbox();
   await sendDrawReminders(pool, notificationQueue).catch((err) => console.error('[draw-rounds] reminders failed:', err));
+
+  await expireChallenges(pool).catch((err) => console.error('[challenges] expiry failed:', err));
 
   const starting = await pool.query(
     `SELECT id FROM tournaments
@@ -236,7 +242,8 @@ async function openRound(
     [tournamentId, roundNumber, endsAt]
   );
 
-  const pairings = drawRound(field);
+  const pairings =
+    roundNumber === 1 ? drawRound(field) : drawNextRound(await withBracketPlaces(client, tournamentId, roundNumber, field));
   const venues = await client.query(
     `SELECT user_id, venue_id FROM tournament_registrations
      WHERE tournament_id = $1 AND play_location = 'venue'`,
@@ -248,6 +255,26 @@ async function openRound(
   for (const pairing of pairings) {
     await createDrawMatch(client, tournamentId, roundNumber, pairing, venueOf, label, outbox);
   }
+}
+
+/** Adds where each player comes from in the bracket, and whether they have already met the bot. */
+async function withBracketPlaces(
+  client: PoolClient,
+  tournamentId: string,
+  roundNumber: number,
+  field: Array<{ userId: string; rating: number }>
+): Promise<DrawSurvivor[]> {
+  const played = await client.query(
+    `SELECT player1_id, player2_id, round_number, bracket_slot, status,
+            result->>'winnerId' AS winner_id, COALESCE((result->>'versusBot')::boolean, FALSE) AS versus_bot
+     FROM matches WHERE tournament_id = $1 AND phase = $2 AND round_number < $3`,
+    [tournamentId, DRAW_PHASE, roundNumber]
+  );
+  return field.map((p) => {
+    const mine = played.rows.filter((m) => m.player1_id === p.userId || m.player2_id === p.userId);
+    const won = mine.find((m) => Number(m.round_number) === roundNumber - 1 && m.status === 'completed' && m.winner_id === p.userId);
+    return { ...p, fromSlot: won?.bracket_slot != null ? Number(won.bracket_slot) : null, facedBot: mine.some((m) => m.versus_bot) };
+  });
 }
 
 async function createDrawMatch(
@@ -301,15 +328,22 @@ async function settleOpenDrawMatches(
   );
 
   for (const match of open.rows) {
-    // A started innings with no score by the close counts as 0.
+    // An innings left part-way counts for the runs it made; with no ball bowled the player did not bat.
     await client.query(
-      `INSERT INTO match_innings (match_id, user_id, score, source)
-       SELECT a.match_id, a.user_id, 0, 'abandoned' FROM innings_attempts a
-       WHERE a.match_id = $1
-         AND NOT EXISTS (SELECT 1 FROM match_innings mi WHERE mi.match_id = a.match_id AND mi.user_id = a.user_id)
+      `INSERT INTO match_innings (match_id, user_id, score, source, balls_faced, fours, sixes, wickets_lost)
+       SELECT b.match_id, b.user_id, MAX(b.total_runs), 'abandoned',
+              COUNT(*) FILTER (WHERE b.extra_no = 0),
+              COUNT(*) FILTER (WHERE b.extra_no = 0 AND b.runs = 4),
+              COUNT(*) FILTER (WHERE b.extra_no = 0 AND b.runs = 6),
+              MAX(b.wickets_lost)
+       FROM innings_balls b
+       JOIN innings_attempts a ON a.match_id = b.match_id AND a.user_id = b.user_id
+       WHERE b.match_id = $1
+       GROUP BY b.match_id, b.user_id
        ON CONFLICT DO NOTHING`,
       [match.id]
     );
+    await playMissingBotInnings(client, match);
     const innings = await client.query(
       `SELECT user_id, score FROM match_innings WHERE match_id = $1 ORDER BY played_at ASC`,
       [match.id]
@@ -356,6 +390,30 @@ async function settleOpenDrawMatches(
     const points = await rateDrawResult(client, winnerId, loserId);
     outbox.decided.push({ matchId: match.id, winnerId, loserId, points });
   }
+}
+
+/** Backup for the API: a bot whose human has batted always has a score by the close. */
+async function playMissingBotInnings(
+  client: PoolClient,
+  match: { id: string; player1_id: string; player2_id: string }
+): Promise<void> {
+  const row = (
+    await client.query(
+      `SELECT b.id AS bot_id, human.score
+       FROM users b
+       JOIN match_innings human ON human.match_id = $1 AND human.user_id <> b.id
+       WHERE b.id = ANY($2) AND b.is_bot
+         AND NOT EXISTS (SELECT 1 FROM match_innings mi WHERE mi.match_id = $1 AND mi.user_id = b.id)`,
+      [match.id, [match.player1_id, match.player2_id]]
+    )
+  ).rows[0];
+  if (!row) return;
+  // clock_timestamp(): NOW() is the transaction start, which could tie with an abandoned innings.
+  await client.query(
+    `INSERT INTO match_innings (match_id, user_id, score, source, played_at)
+     VALUES ($1, $2, $3, 'bot', clock_timestamp()) ON CONFLICT (match_id, user_id) DO NOTHING`,
+    [match.id, row.bot_id, generateBotInnings({ opponentScore: Number(row.score) })]
+  );
 }
 
 /** Same rating rule as the API: +30 / −18, reached tier kept; results against bots are not rated. */

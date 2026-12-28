@@ -174,6 +174,7 @@ async function enrollTournament(
          SELECT 1 FROM matches m
          WHERE (m.player1_id = tp.user_id OR m.player2_id = tp.user_id)
            AND m.status IN ('pending_confirmation', 'confirmed', 'in_progress')
+           AND m.phase IS DISTINCT FROM 'challenge'
        )`,
     [round.tournamentId, round.roundNumber]
   );

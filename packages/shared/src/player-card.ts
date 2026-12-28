@@ -1,5 +1,7 @@
 /** Personalised player card for the headset: one player's standing in each of their tournaments. */
 
+import type { InningsResume } from './live-score.js';
+
 export type PlayerTournamentStatus =
   | 'registered'
   | 'active'
@@ -29,8 +31,12 @@ export interface PlayerCardTournament {
     opponentScore: number;
     /** The opponent is batting first right now (started, heartbeat fresh); null otherwise. Additive. */
     opponentBattingSince?: string | null;
-    /** If the opponent stops sending heartbeats, their innings counts as 0 at this time. Additive. */
+    /** If the opponent stops sending heartbeats, this player may bat from this time. Additive. */
     turnFreesAt?: string | null;
+    /** This player's own headset is batting right now. Additive. */
+    battingNow?: boolean;
+    /** This player's own innings, stopped part-way and ready to carry on. Additive. */
+    resume?: InningsResume | null;
   } | null;
 }
 
@@ -85,6 +91,10 @@ export interface StatusTextInput {
   matchState: PlayerMatchState | null;
   /** The opponent is batting first right now. */
   opponentBatting?: boolean;
+  /** This player is batting right now. */
+  battingNow?: boolean;
+  /** This player's innings stopped part-way. */
+  resume?: InningsResume | null;
   timeZone?: string;
 }
 
@@ -107,6 +117,9 @@ export function playerStatusText(i: StatusTextInput): string {
         return `You've played your ${round}. Waiting for ${i.opponent ?? 'your opponent'}.`;
       if (i.opponentBatting)
         return `${i.opponent ?? 'Your opponent'} is batting now. You'll chase their score once they finish.`;
+      if (i.battingNow) return "You're batting now.";
+      if (i.resume)
+        return `Your innings is paused at ${i.resume.totalRuns}/${i.resume.wicketsLost} after ${i.resume.legalBalls} ball${i.resume.legalBalls === 1 ? '' : 's'}. Open the Quest app before ${when(i.roundClosesAt, i.timeZone)} to carry on.`;
       if (i.opponent) return `${round}: play ${i.opponent} before ${when(i.roundClosesAt, i.timeZone)}.`;
       return `${round} is on. Your match is being drawn.`;
   }

@@ -27,7 +27,7 @@ import { normalizeOvers } from './overs.js';
  */
 export const MATCH_TURN_HOLD_MS = 10 * 60 * 1000;
 
-/** A started innings with no heartbeat for this long is abandoned and counts as 0. */
+/** A started innings with no heartbeat for this long is paused: the opponent may bat, and it can be resumed. */
 export const INNINGS_HEARTBEAT_TIMEOUT_MS = 3 * 60 * 1000;
 
 /** How often the headset should send a heartbeat while batting. */

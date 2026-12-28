@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Match, TournamentRound } from '@vr-tournament/shared';
 import { apiGet } from '@/lib/api';
@@ -7,6 +8,11 @@ import { Badge } from '@/components/ui/badge';
 import type { LiveMatch } from '@vr-tournament/shared';
 import { Link } from 'react-router-dom';
 import { liveScoreText, useTournamentLive } from '@/hooks/useLiveScores';
+import { useAuthUser } from '@/hooks/useAuthUser';
+import { BracketTree } from '@/components/tournament/BracketTree';
+import { Button } from '@/components/ui/button';
+
+export const matchesQueryKey = (tournamentId: string) => ['tournament', tournamentId, 'matches'];
 
 /** An unfinished match: batting now with its live score, a chase on, or still to play. */
 function OpenMatchState({ live, matchId }: { live?: LiveMatch; matchId: string }) {
@@ -23,14 +29,16 @@ function OpenMatchState({ live, matchId }: { live?: LiveMatch; matchId: string }
   return <Badge variant="info">To play</Badge>;
 }
 
-/** Draw-format results: each round's matches, newest round first. */
-export function DrawRoundsView({ tournamentId }: { tournamentId: string }) {
+/** Draw-format fixtures: the knockout tree, or each round's matches as a list, newest round first. */
+export function DrawRoundsView({ tournamentId, buybacks = false }: { tournamentId: string; buybacks?: boolean }) {
+  const [view, setView] = useState<'bracket' | 'list'>('bracket');
+  const me = useAuthUser().user;
   const rounds = useQuery({
     queryKey: ['tournament', tournamentId, 'rounds'],
     queryFn: () => apiGet<TournamentRound[]>(`/tournaments/${tournamentId}/rounds`),
   });
   const matches = useQuery({
-    queryKey: ['tournament', tournamentId, 'matches'],
+    queryKey: matchesQueryKey(tournamentId),
     queryFn: () => apiGet<Match[]>(`/tournaments/${tournamentId}/matches`),
     refetchInterval: 30_000,
   });
@@ -38,15 +46,36 @@ export function DrawRoundsView({ tournamentId }: { tournamentId: string }) {
   // Live state of the current round's matches; also refreshes this list on every ball.
   const live = useTournamentLive(tournamentId, (rounds.data ?? []).some((r) => r.status === 'active'));
   const list = [...(rounds.data ?? [])].sort((a, b) => b.roundNumber - a.roundNumber);
-  if (list.length === 0) return null;
+  if (rounds.isLoading || matches.isLoading) return <p className="text-sm text-[var(--color-muted-foreground)]">Loading fixtures…</p>;
+  if (list.length === 0) {
+    return <p className="text-sm text-[var(--color-muted-foreground)]">The bracket is drawn the moment the tournament starts.</p>;
+  }
+  const firstRoundOpen = list.length === 1 && list[0]!.status === 'active';
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Rounds</CardTitle>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle>{view === 'bracket' ? 'Bracket' : 'Rounds'}</CardTitle>
+        <div className="flex gap-1.5" role="group" aria-label="Fixtures view">
+          {(['bracket', 'list'] as const).map((v) => (
+            <Button key={v} size="sm" variant={view === v ? 'default' : 'outline'} aria-pressed={view === v} onClick={() => setView(v)}>
+              {v === 'bracket' ? 'Bracket' : 'List'}
+            </Button>
+          ))}
+        </div>
       </CardHeader>
       <CardContent className="space-y-5">
-        {list.map((round) => {
+        {view === 'bracket' && (
+          <>
+            <BracketTree matches={matches.data ?? []} live={live.byMatch} meId={me?.id} />
+            {buybacks && firstRoundOpen && (
+              <p className="text-xs text-[var(--color-muted-foreground)]">
+                Players who buy back in after losing in round 1 are placed in round 2 when round 1 closes.
+              </p>
+            )}
+          </>
+        )}
+        {view === 'list' && list.map((round) => {
           const inRound = (matches.data ?? []).filter((m) => m.roundNumber === round.roundNumber);
           const label = (inRound[0]?.result as { roundLabel?: string } | null)?.roundLabel ?? `Round ${round.roundNumber}`;
           return (

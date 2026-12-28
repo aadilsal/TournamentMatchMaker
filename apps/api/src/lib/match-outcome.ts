@@ -3,6 +3,7 @@ import type { RedisClient } from './redis.js';
 import type { Env } from '../config/env.js';
 import type { MatchResultExtended, PointsChange } from '@vr-tournament/shared';
 import {
+  CHALLENGE_PHASE,
   DRAW_PHASE,
   resolveAbandonedMatch,
   resolveMatchOutcome,
@@ -17,6 +18,7 @@ import { TournamentsService } from '../modules/tournaments/tournaments.service.j
 import { emitMatchUpdated } from '../socket/sync-events.js';
 import { AppError } from './response.js';
 import { notifyDrawResult, notifyDrawTie } from './draw-notify.js';
+import { notifyChallengeResult, notifyChallengeTie } from './challenge-notify.js';
 
 /** The only states a result may be applied from; the guard makes resolution idempotent. */
 const OPEN_MATCH_STATUSES = `('pending_confirmation', 'confirmed', 'in_progress')`;
@@ -70,7 +72,7 @@ export async function applyMatchOutcome(
   // Reaching this at all means the scoreline was complete: `submitScore` only
   // resolves once both players have an innings on record, so a tie can never be
   // declared while one of them is still batting.
-  if (outcome === 'rematch' && match.phase === DRAW_PHASE) {
+  if (outcome === 'rematch' && (match.phase === DRAW_PHASE || match.phase === CHALLENGE_PHASE)) {
     return replayDrawMatch(pool, env, matchId, match, result, player1Score, player2Score);
   }
 
@@ -131,7 +133,7 @@ async function replayDrawMatch(
   pool: Pool,
   env: Env | undefined,
   matchId: string,
-  match: { player1_id: string; player2_id: string; tournament_id: string | null },
+  match: { player1_id: string; player2_id: string; tournament_id: string | null; phase: string | null },
   result: MatchResultExtended,
   player1Score: number,
   player2Score: number
@@ -169,6 +171,8 @@ async function replayDrawMatch(
     await client.query(`DELETE FROM match_innings WHERE match_id = $1`, [matchId]);
     // A replay is a new match: each player gets one fresh attempt.
     await client.query(`DELETE FROM innings_attempts WHERE match_id = $1`, [matchId]);
+    // Old balls would make the replay look like an innings to resume.
+    await client.query(`DELETE FROM innings_balls WHERE match_id = $1`, [matchId]);
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -182,7 +186,10 @@ async function replayDrawMatch(
     status: 'confirmed',
     tournamentId: match.tournament_id,
   });
-  if (env) await notifyDrawTie(pool, env, matchId, player1Score, Number((replay as { tieCount?: number }).tieCount ?? 1));
+  if (env) {
+    const notifyTie = match.phase === CHALLENGE_PHASE ? notifyChallengeTie : notifyDrawTie;
+    await notifyTie(pool, env, matchId, player1Score, Number((replay as { tieCount?: number }).tieCount ?? 1));
+  }
   return { status: 'confirmed', result: replay! };
 }
 
@@ -242,7 +249,7 @@ export async function applyMatchWinner(
     const botIds = new Set<string>(bots.rows.map((r) => r.id as string));
 
     // A bot is not a rated opponent, and it never takes a place in the standings.
-    if (botIds.size === 0) {
+    if (botIds.size === 0 && match.phase !== CHALLENGE_PHASE) {
       points[winnerId] = await updateUserRating(client, winnerId, true);
       points[loserId] = await updateUserRating(client, loserId, false);
     }
@@ -344,7 +351,9 @@ export async function applyMatchWinner(
   // New titles and badges from this result (bots are skipped inside).
   await syncAchievementsQuietly(pool, [winnerId, loserId], env);
 
-  if (env && match.phase === DRAW_PHASE) {
+  if (env && match.phase === CHALLENGE_PHASE) {
+    await notifyChallengeResult(pool, env, matchId, winnerId);
+  } else if (env && match.phase === DRAW_PHASE) {
     await notifyDrawResult(pool, env, matchId, winnerId, loserId, points);
   } else if (env) {
     enqueueNotification(env, {
@@ -449,7 +458,7 @@ export async function retireTournamentBots(client: Queryable, tournamentId: stri
 }
 
 /** Accepts a pool or a checked-out client so callers can run it inside a transaction. */
-type Queryable = Pick<Pool, 'query'>;
+export type Queryable = Pick<Pool, 'query'>;
 
 /**
  * Whether a score may still be submitted for this match.

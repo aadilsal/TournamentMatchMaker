@@ -174,6 +174,51 @@ async function playToTheEnd(tid: string, noShow?: (uid: string) => boolean) {
     await redis?.quit();
   });
 
+  it('closes challenges nobody answered or played in time, and leaves the rest alone', async () => {
+    const make = async (status: string, due: string) => {
+      const [a, b] = [await player(), await player()];
+      const m = status === 'accepted'
+        ? (await pool.query(
+            `INSERT INTO matches (player1_id, player2_id, status, phase, overs, play_by) VALUES ($1, $2, 'confirmed', 'challenge', 1, NOW() + $3::interval) RETURNING id`,
+            [a, b, due]
+          )).rows[0].id
+        : null;
+      const c = await pool.query(
+        `INSERT INTO challenges (challenger_id, opponent_id, overs, status, match_id, expires_at) VALUES ($1, $2, 1, $3, $4, NOW() + $5::interval) RETURNING id`,
+        [a, b, status, m, due]
+      );
+      return { id: c.rows[0].id, matchId: m };
+    };
+    const unanswered = await make('pending', '-1 minute');
+    const waiting = await make('pending', '1 hour');
+    const unplayed = await make('accepted', '-1 minute');
+    const playable = await make('accepted', '1 hour');
+    await run();
+    const statusOf = async (table: string, id: string) => (await pool.query(`SELECT status FROM ${table} WHERE id = $1`, [id])).rows[0].status;
+    expect(await statusOf('challenges', unanswered.id)).toBe('expired');
+    expect(await statusOf('challenges', waiting.id)).toBe('pending');
+    expect(await statusOf('matches', unplayed.matchId)).toBe('expired');
+    expect(await statusOf('matches', playable.matchId)).toBe('confirmed');
+  });
+
+  it('sends winners along a fixed bracket', async () => {
+    const tid = await drawTournament('Fixed bracket');
+    for (let i = 0; i < 8; i++) await enter(tid, await player(500 + i * 10));
+    await run();
+    const first = await openMatches(tid);
+    for (const m of first) {
+      await bat(m.id, m.player1_id, 10, 60);
+      await bat(m.id, m.player2_id, 20, 30);
+    }
+    await closeRoundNow(tid);
+    await run();
+    const second = await openMatches(tid);
+    expect(second.map((m) => [m.player1_id, m.player2_id].sort())).toEqual([
+      [first[0].player2_id, first[1].player2_id].sort(),
+      [first[2].player2_id, first[3].player2_id].sort(),
+    ]);
+  });
+
   for (const size of [8, 9, 31, 32]) {
     it(`plays ${size} players down to one champion`, async () => {
       const tid = await drawTournament(`Full ${size}`);
@@ -251,18 +296,24 @@ async function playToTheEnd(tid: string, noShow?: (uid: string) => boolean) {
     expect(t.champion_id).toBeNull();
   });
 
-  it('counts a started innings with no score as 0 at round close', async () => {
-    const tid = await drawTournament('Abandoned final');
+  it('counts the runs already made when an unfinished innings meets the round close', async () => {
+    const tid = await drawTournament('Unfinished final');
     const [a, b] = [await player(), await player()];
     await enter(tid, a);
     await enter(tid, b);
     await run();
     const [m] = await openMatches(tid);
-    await pool.query(`INSERT INTO innings_attempts (match_id, user_id) VALUES ($1, $2)`, [m.id, m.player1_id]);
+    await pool.query(`INSERT INTO innings_attempts (match_id, user_id) VALUES ($1, $2), ($1, $3)`, [m.id, m.player1_id, m.player2_id]);
+    await pool.query(
+      `INSERT INTO innings_balls (match_id, user_id, seq, extra_no, extra, runs, total_runs, wickets_lost)
+       VALUES ($1, $2, 1, 0, NULL, 4, 4, 0), ($1, $2, 2, 1, 'wide', 1, 5, 0)`,
+      [m.id, m.player1_id]
+    );
     await closeRoundNow(tid);
     await run();
-    const inn = await pool.query(`SELECT score, source FROM match_innings WHERE match_id = $1 AND user_id = $2`, [m.id, m.player1_id]);
-    expect(inn.rows[0]).toMatchObject({ score: 0, source: 'abandoned' });
+    const inn = await pool.query(`SELECT user_id, score, source, balls_faced, fours FROM match_innings WHERE match_id = $1`, [m.id]);
+    // The other player pressed Play but never faced a ball, so they did not bat.
+    expect(inn.rows).toEqual([{ user_id: m.player1_id, score: 5, source: 'abandoned', balls_faced: 1, fours: 1 }]);
     expect((await tournamentRow(tid)).champion_id).toBe(m.player1_id);
   });
 
@@ -414,6 +465,41 @@ async function playToTheEnd(tid: string, noShow?: (uid: string) => boolean) {
     const reminded = sent.filter((n) => n.type === 'round_closing_soon').map((n) => n.userId);
     expect(reminded).toContain(b);
     expect(reminded).not.toContain(a);
+  });
+
+  it('bats for the bot at round close when the player has a score', async () => {
+    const tid = await drawTournament('Bot bats');
+    for (let i = 0; i < 3; i++) await enter(tid, await player());
+    await run();
+    const m = (await openMatches(tid)).find((x) => x.p2_bot)!;
+    await bat(m.id, m.player1_id, 20, 5);
+    await closeRoundNow(tid);
+    await run();
+    const inn = await pool.query(`SELECT score, source FROM match_innings WHERE match_id = $1 AND user_id = $2`, [m.id, m.player2_id]);
+    expect(inn.rows[0]?.source).toBe('bot');
+    const done = (await pool.query(`SELECT result FROM matches WHERE id = $1`, [m.id])).rows[0].result;
+    expect(done.walkover).toBe(false);
+    expect(done.player2Score).toBe(Number(inn.rows[0].score));
+  });
+
+  it('gives every round a different bot', async () => {
+    const tid = await drawTournament('Bot names');
+    for (let i = 0; i < 5; i++) await enter(tid, await player(500 + i * 10));
+    await run();
+    // 5 players: the bot match goes to the human, so 3 reach round 2 and need a bot again.
+    for (const m of await openMatches(tid)) {
+      await bat(m.id, m.player1_id, 20, 60);
+      await bat(m.id, m.player2_id, 5, 30);
+    }
+    await closeRoundNow(tid);
+    await run();
+    const bots = await pool.query(
+      `SELECT m.round_number, u.username FROM matches m JOIN users u ON u.id = m.player2_id AND u.is_bot
+       WHERE m.tournament_id = $1 ORDER BY m.round_number`,
+      [tid]
+    );
+    expect(bots.rows.map((r) => r.round_number)).toEqual([1, 2]);
+    expect(bots.rows[0].username).not.toBe(bots.rows[1].username);
   });
 
   it('never notifies bots', async () => {

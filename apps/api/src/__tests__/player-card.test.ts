@@ -85,8 +85,8 @@ describe('draw rules', () => {
   it('pairs top seed against bottom and gives an odd field one bot', () => {
     const field = [5, 4, 3, 2, 1].map((r) => ({ userId: `p${r}`, rating: r * 100 }));
     const pairs = drawRound(field, () => 0.5);
-    expect(pairs.filter((p) => p.player2Id === null)).toEqual([{ slot: 0, player1Id: 'p1', player2Id: null }]);
-    expect(pairs).toContainEqual({ slot: 1, player1Id: 'p5', player2Id: 'p2' });
+    expect(pairs.filter((p) => p.player2Id === null)).toEqual([{ slot: 1, player1Id: 'p1', player2Id: null }]);
+    expect(pairs).toContainEqual({ slot: 0, player1Id: 'p5', player2Id: 'p2' });
     expect(pairs).toContainEqual({ slot: 2, player1Id: 'p4', player2Id: 'p3' });
   });
 

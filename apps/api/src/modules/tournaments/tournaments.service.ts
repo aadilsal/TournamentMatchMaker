@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import type {
   BuybackInput,
+  BuybackProgress,
   CreateDrawTournamentInput,
   MatchResultExtended,
   CreateTournamentInput,
@@ -48,7 +49,7 @@ import {
   matchNotificationDetails,
   tournamentLink,
 } from '@vr-tournament/shared';
-import { createBuybackPaymentIntent, refundBuybackPayment } from '../../lib/stripe.js';
+import { createBuybackPaymentIntent, getPaymentIntentStatus, refundBuybackPayment } from '../../lib/stripe.js';
 import { emitTournamentUpdated } from '../../socket/sync-events.js';
 import { emitToUser } from '../../socket/emitters.js';
 import { applyMatchWinner, retireTournamentBots, settleOpenMatches } from '../../lib/match-outcome.js';
@@ -144,6 +145,10 @@ function mapRoundSlotRow(row: RoundSlotRow): TournamentRoundSlot {
   return roundSlot;
 }
 
+// In a draw, bots only fill an odd seat, so they are not counted as players.
+const REGISTRATION_COUNT_SQL = `(SELECT COUNT(*)::int FROM tournament_registrations tr JOIN users ru ON ru.id = tr.user_id
+  WHERE tr.tournament_id = t.id AND (t.play_format <> 'draw' OR ru.is_bot = FALSE)) AS registration_count`;
+
 export class TournamentsService {
   constructor(
     private pool: Pool,
@@ -174,7 +179,7 @@ export class TournamentsService {
       const [pageRows, countRows] = await Promise.all([
         this.pool.query(
           `SELECT t.*,
-                  (SELECT COUNT(*)::int FROM tournament_registrations tr WHERE tr.tournament_id = t.id) AS registration_count,
+                  ${REGISTRATION_COUNT_SQL},
                   (SELECT username FROM users cu WHERE cu.id = t.champion_id) AS champion_name
            FROM tournaments t
            ${where}
@@ -208,7 +213,7 @@ export class TournamentsService {
 
     const result = await this.pool.query(
       `SELECT t.*,
-              (SELECT COUNT(*)::int FROM tournament_registrations tr WHERE tr.tournament_id = t.id) AS registration_count,
+              ${REGISTRATION_COUNT_SQL},
               (SELECT username FROM users cu WHERE cu.id = t.champion_id) AS champion_name
        FROM tournaments t
        ${where}
@@ -230,7 +235,7 @@ export class TournamentsService {
   async getById(id: string) {
     const result = await this.pool.query(
       `SELECT t.*,
-              (SELECT COUNT(*)::int FROM tournament_registrations tr WHERE tr.tournament_id = t.id) AS registration_count
+              ${REGISTRATION_COUNT_SQL}
        FROM tournaments t WHERE t.id = $1`,
       [id]
     );
@@ -1112,6 +1117,28 @@ export class TournamentsService {
     if (!open.rows[0]) {
       throw new AppError('CONFLICT', 'Buybacks are only open during round 1 (not in a final) — none are available now', 409);
     }
+  }
+
+  /** Where a player's buyback stands. A paid one is granted here too, so a missed webhook cannot strand it. */
+  async getBuybackStatus(tournamentId: string, userId: string, buybackId: string): Promise<BuybackProgress> {
+    const load = async () =>
+      (
+        await this.pool.query(
+          `SELECT id, status, refunded_at, stripe_payment_intent_id FROM buybacks
+           WHERE id = $1 AND tournament_id = $2 AND user_id = $3`,
+          [buybackId, tournamentId, userId]
+        )
+      ).rows[0];
+    let row = await load();
+    if (!row) throw new AppError('NOT_FOUND', 'Buyback not found', 404);
+    if (row.status !== 'completed' && !row.refunded_at && row.stripe_payment_intent_id && this.env) {
+      const paid = await getPaymentIntentStatus(this.env, row.stripe_payment_intent_id).catch(() => null);
+      if (paid === 'succeeded') {
+        await this.fulfillBuyback(buybackId);
+        row = await load();
+      }
+    }
+    return { id: row.id, status: row.status, refunded: row.refunded_at != null };
   }
 
   async fulfillBuyback(buybackId: string) {

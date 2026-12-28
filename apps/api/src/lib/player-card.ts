@@ -1,12 +1,14 @@
 import type { Pool } from 'pg';
-import type { MatchResultExtended, PlayerCard, PlayerCardTournament } from '@vr-tournament/shared';
+import type { InningsResume, MatchResultExtended, PlayerCard, PlayerCardTournament } from '@vr-tournament/shared';
 import {
   INNINGS_HEARTBEAT_TIMEOUT_MS,
+  LATEST_BALL_ORDER_SQL,
   NO_SCORE,
   ballsPerInnings,
   normalizeOvers,
   drawRoundLabel,
   knockoutRoundLabel,
+  legalBallsAfter,
   playerGreeting,
   playerStatusText,
   playerTournamentStatus,
@@ -25,7 +27,7 @@ export async function buildPlayerCard(pool: Pool, userId: string, timeZone?: str
               COUNT(*) FILTER (WHERE (m.result->>'winnerId')::uuid <> u.id) AS losses,
               COUNT(*) AS played
        FROM matches m
-       WHERE m.status = 'completed' AND m.result->>'winnerId' IS NOT NULL
+       WHERE m.status = 'completed' AND m.result->>'winnerId' IS NOT NULL AND m.phase IS DISTINCT FROM 'challenge'
          AND (m.player1_id = u.id OR m.player2_id = u.id)
      ) s ON TRUE
      WHERE u.id = $1 AND u.is_bot = FALSE`,
@@ -49,7 +51,9 @@ export async function buildPlayerCard(pool: Pool, userId: string, timeZone?: str
      WHERE reg.user_id = $1
        AND (t.status IN ('open', 'closed', 'in_progress')
             OR (t.status = 'completed' AND t.updated_at > NOW() - INTERVAL '7 days'))
-     ORDER BY (t.status = 'in_progress') DESC, t.start_date ASC
+     -- Live first, then the next to start, then finished; live and finished newest first.
+     ORDER BY CASE t.status WHEN 'in_progress' THEN 0 WHEN 'completed' THEN 2 ELSE 1 END,
+              CASE WHEN t.status IN ('open', 'closed') THEN t.start_date END ASC, t.start_date DESC
      LIMIT 20`,
     [userId]
   );
@@ -74,19 +78,36 @@ export async function buildPlayerCard(pool: Pool, userId: string, timeZone?: str
     : { rows: [] as Record<string, unknown>[] };
   const matchOf = new Map(matchRows.rows.map((m) => [m.tournament_id as string, m]));
 
-  // Opponents batting first right now: a started innings with a fresh heartbeat.
+  // Who is batting right now: a started innings with a fresh heartbeat.
   const openIds = matchRows.rows.filter((m) => m.status !== 'completed').map((m) => m.id as string);
   const battingRows = openIds.length
     ? await pool.query(
-        `SELECT a.match_id, a.started_at, a.last_heartbeat_at
+        `SELECT a.match_id, a.user_id, a.started_at, a.last_heartbeat_at
          FROM innings_attempts a
-         WHERE a.match_id = ANY($1) AND a.user_id <> $2
-           AND a.last_heartbeat_at > NOW() - ($3::bigint * INTERVAL '1 millisecond')
+         WHERE a.match_id = ANY($1)
+           AND a.last_heartbeat_at > NOW() - ($2::bigint * INTERVAL '1 millisecond')
            AND NOT EXISTS (SELECT 1 FROM match_innings mi WHERE mi.match_id = a.match_id AND mi.user_id = a.user_id)`,
-        [openIds, userId, INNINGS_HEARTBEAT_TIMEOUT_MS]
+        [openIds, INNINGS_HEARTBEAT_TIMEOUT_MS]
       )
     : { rows: [] as Record<string, unknown>[] };
-  const battingOf = new Map(battingRows.rows.map((r) => [r.match_id as string, r]));
+  const battingOf = new Map(battingRows.rows.filter((r) => r.user_id !== userId).map((r) => [r.match_id as string, r]));
+  const meBatting = new Set(battingRows.rows.filter((r) => r.user_id === userId).map((r) => r.match_id as string));
+
+  // This player's own innings, stopped part-way.
+  const mineRows = openIds.length
+    ? await pool.query(
+        `SELECT DISTINCT ON (match_id) match_id, seq, extra_no, total_runs, wickets_lost
+         FROM innings_balls WHERE match_id = ANY($1) AND user_id = $2
+         ORDER BY match_id, ${LATEST_BALL_ORDER_SQL}`,
+        [openIds, userId]
+      )
+    : { rows: [] as Record<string, unknown>[] };
+  const resumeOf = new Map<string, InningsResume>(
+    mineRows.rows.map((r) => {
+      const legalBalls = legalBallsAfter(Number(r.seq), Number(r.extra_no));
+      return [r.match_id as string, { nextBall: legalBalls + 1, legalBalls, totalRuns: Number(r.total_runs), wicketsLost: Number(r.wickets_lost) }];
+    })
+  );
 
   const tournaments: PlayerCardTournament[] = tournamentRows.rows.map((t) => {
     const m = matchOf.get(t.id as string);
@@ -106,6 +127,7 @@ export async function buildPlayerCard(pool: Pool, userId: string, timeZone?: str
       const myScore = decided ? (isP1 ? result.player1Score : result.player2Score) : m.my_innings;
       const theirScore = decided ? (isP1 ? result.player2Score : result.player1Score) : m.their_innings;
       const batting = decided ? undefined : battingOf.get(m.id as string);
+      const battingNow = !decided && meBatting.has(m.id as string);
       match = {
         id: m.id as string,
         opponent: m.opponent as string,
@@ -116,6 +138,8 @@ export async function buildPlayerCard(pool: Pool, userId: string, timeZone?: str
         turnFreesAt: batting
           ? new Date((batting.last_heartbeat_at as Date).getTime() + INNINGS_HEARTBEAT_TIMEOUT_MS).toISOString()
           : null,
+        battingNow,
+        resume: !decided && !battingNow && m.my_innings == null ? (resumeOf.get(m.id as string) ?? null) : null,
       };
     }
 
@@ -152,6 +176,8 @@ export async function buildPlayerCard(pool: Pool, userId: string, timeZone?: str
         opponent: match && match.state !== 'decided' ? match.opponent : null,
         matchState: match?.state ?? null,
         opponentBatting: !!match?.opponentBattingSince,
+        battingNow: match?.battingNow,
+        resume: match?.resume ?? null,
         timeZone,
       }),
       round:
